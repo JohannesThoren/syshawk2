@@ -11,9 +11,19 @@ Restart=always
 RestartSec=5
 User=shawk
 Group=shawk
-NoNewPrivileges=true
-ProtectSystem=strict
-ReadOnlyPaths=/proc /sys
+
+# Deliberately NOT using ProtectSystem=strict/ReadOnlyPaths or
+# NoNewPrivileges here: this probe offers a remote terminal (a real
+# admin shell on this machine), and any systemd sandboxing on the
+# probe's own unit is inherited by every shell it spawns.
+# ProtectSystem=strict would make the terminal see a read-only root
+# filesystem even though SSH into the same box sees a normal writable
+# one. NoNewPrivileges=true would silently break `sudo` in that shell
+# (it blocks gaining privileges via setuid/setgid binaries entirely) -
+# exactly the kind of command an admin terminal exists to run. Both
+# defeat the terminal's purpose, so this service runs with the same
+# filesystem and privilege visibility as any other process for the
+# `shawk` user - no more, no less; it is not running as root itself.
 
 [Install]
 WantedBy=multi-user.target

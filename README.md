@@ -70,12 +70,25 @@ Sessions are in-memory and cookie-based (12h expiry); restarting
 ## Remote terminal
 
 Each online server gets an "Open terminal" button in the dashboard,
-opening a real shell (`$SHELL`, falling back to `/bin/bash`) on that
-machine via the probe's PTY relay. Terminal access goes through the same
-session-cookie auth as the rest of the dashboard - if you can see the
-server, you can open a shell on it. There's currently no separate
+opening a real shell (`/bin/bash` by default, configurable - see below)
+on that machine via the probe's PTY relay. Terminal access goes through
+the same session-cookie auth as the rest of the dashboard - if you can
+see the server, you can open a shell on it. There's currently no separate
 per-server permission tier; anyone in the `syshawk` group can shell into
 any monitored machine.
+
+**This shell has the same filesystem and privilege visibility as any
+other process running as the `shawk` user** - `deploy/shawk-probe.service`
+deliberately does not apply systemd sandboxing (`ProtectSystem=strict`,
+`NoNewPrivileges=true`, etc.) to the probe, because any such restriction
+on the probe's own unit is inherited by every shell it spawns. A
+sandboxed probe means a sandboxed terminal - e.g. a read-only root
+filesystem, or `sudo` silently failing to elevate - even though the real
+system isn't actually locked down that way. If you want to run privileged
+commands (`sudo systemctl restart ...`) from the terminal, you'll need to
+explicitly grant the `shawk` user sudo rights yourself (e.g. via
+`visudo`) - that's a deliberate decision `install-probe.sh` leaves to you
+rather than making for you.
 
 ## Running it with Docker Compose
 
