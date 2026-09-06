@@ -8,6 +8,7 @@ import { apiBase } from "@/lib/api";
 
 export function Terminal({ probeId, onClose }: { probeId: string; onClose: () => void }) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const wrapperRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -36,6 +37,25 @@ export function Terminal({ probeId, onClose }: { probeId: string; onClose: () =>
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(containerRef.current);
+
+    // `fixed inset-0` sizes against the layout viewport, which on mobile
+    // Safari/Chrome does NOT shrink when the on-screen keyboard appears -
+    // only the *visual* viewport does. Without this, the terminal fits
+    // itself to the full (keyboard-covered) height, so the bottom rows -
+    // exactly where you're typing - end up hidden behind the keyboard
+    // with no way to scroll to them. window.visualViewport tracks the
+    // actually-visible area; sync the wrapper's real size/position to it.
+    const syncToVisualViewport = () => {
+      const vv = window.visualViewport;
+      if (!vv || !wrapperRef.current) return;
+      wrapperRef.current.style.height = `${vv.height}px`;
+      wrapperRef.current.style.top = `${vv.offsetTop}px`;
+      fit.fit();
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "resize", cols: term.cols, rows: term.rows }));
+      }
+    };
+
     fit.fit();
 
     const wsBase = apiBase().replace(/^http/, "ws");
@@ -87,15 +107,25 @@ export function Terminal({ probeId, onClose }: { probeId: string; onClose: () =>
     });
     resizeObserver.observe(containerRef.current);
 
+    window.visualViewport?.addEventListener("resize", syncToVisualViewport);
+    window.visualViewport?.addEventListener("scroll", syncToVisualViewport);
+    syncToVisualViewport();
+
     return () => {
       resizeObserver.disconnect();
+      window.visualViewport?.removeEventListener("resize", syncToVisualViewport);
+      window.visualViewport?.removeEventListener("scroll", syncToVisualViewport);
       ws.close();
       term.dispose();
     };
   }, [probeId]);
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col bg-black/70 backdrop-blur-sm">
+    <div
+      ref={wrapperRef}
+      className="fixed inset-x-0 top-0 z-50 flex flex-col bg-black/70 backdrop-blur-sm"
+      style={{ height: "100dvh" }}
+    >
       <div className="flex items-center justify-between px-4 py-2 bg-[var(--surface)] border-b border-[var(--border)]">
         <span className="text-sm font-mono text-[var(--text-muted)]">
           terminal
