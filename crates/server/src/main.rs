@@ -1,5 +1,6 @@
 mod alerts;
 mod auth;
+mod checks;
 mod db;
 mod login_limit;
 mod middleware;
@@ -95,6 +96,7 @@ async fn main() -> anyhow::Result<()> {
 
     tokio::spawn(offline_sweep::run(state.clone()));
     tokio::spawn(rollup::run(state.clone()));
+    tokio::spawn(checks::run(state.clone()));
     if mailer.is_none() {
         info!("ALERT_MAILER_URL is unset - mail alarms are off");
     }
@@ -125,6 +127,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/dashboard/probes/:id/silence", put(routes::probes::silence))
         .route("/api/probes/:id/history", get(routes::probes::history))
         .route("/api/probes/:id/trend", get(routes::probes::trend))
+        .route("/api/checks", get(routes::checks::list).post(routes::checks::create))
+        .route("/api/checks/:id", delete(routes::checks::remove))
         .route("/api/ws", get(routes::ws::ws_handler))
         .route_layer(from_fn_with_state(state.clone(), middleware::require_session));
 

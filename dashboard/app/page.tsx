@@ -10,6 +10,7 @@ import { ThemeToggle } from "@/components/ThemeToggle";
 import { AddServer } from "@/components/AddServer";
 import { AlertSettings } from "@/components/AlertSettings";
 import { AlarmHistory } from "@/components/AlarmHistory";
+import { Checks } from "@/components/Checks";
 
 export default function Home() {
   const { me, loginError, loggingIn, login, logout } = useAuth();
@@ -43,6 +44,8 @@ function Dashboard({
   const closeAlerts = useCallback(() => setShowAlerts(false), []);
   const [showHistory, setShowHistory] = useState(false);
   const closeHistory = useCallback(() => setShowHistory(false), []);
+  const [showChecks, setShowChecks] = useState(false);
+  const closeChecks = useCallback(() => setShowChecks(false), []);
   const [adding, setAdding] = useState(false);
   const closeAdding = useCallback(() => setAdding(false), []);
 
@@ -56,7 +59,7 @@ function Dashboard({
 
   return (
     <div className="flex h-dvh flex-col">
-      <header className="nav !gap-3 !py-3">
+      <header className="nav !flex-wrap !gap-3 !py-3">
         <strong>
           shawk<span className="text-accent">.</span>
         </strong>
@@ -66,12 +69,15 @@ function Dashboard({
         <span className="ml-auto hidden text-muted sm:inline">{username}</span>
         <span className="ml-auto sm:ml-0"><ThemeToggle /></span>
         <button onClick={() => setShowAlerts(true)} className="btn">Alarms</button>
+        <button onClick={() => setShowChecks(true)} className="btn">Checks</button>
         <button onClick={() => setShowHistory(true)} className="btn">Log</button>
         <button onClick={onLogout} className="btn">Sign out</button>
       </header>
       {showAlerts && <AlertSettings probes={probes} onClose={closeAlerts} />}
 
       {showHistory && <AlarmHistory onClose={closeHistory} />}
+
+      {showChecks && <Checks onClose={closeChecks} />}
 
       {adding && <AddServer probes={probes} onClose={closeAdding} />}
 

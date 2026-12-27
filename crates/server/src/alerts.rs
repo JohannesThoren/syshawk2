@@ -64,6 +64,18 @@ pub struct Observation {
     pub silenced: bool,
 }
 
+/// What the latest run of one check found.
+pub struct CheckObservation {
+    pub id: Uuid,
+    pub name: String,
+    pub result: crate::checks::CheckResult,
+}
+
+/// Failures in a row before a check counts as down.
+const DOWN_AFTER: u32 = 2;
+const CERT_WARN_DAYS: i64 = 14;
+const CERT_CRITICAL_DAYS: i64 = 3;
+
 /// One thing that happened: a line in a mail and an entry in the webhook.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Event {
@@ -201,11 +213,72 @@ pub struct Engine {
     /// Silence before this is our own downtime, not the probe's.
     started: DateTime<Utc>,
     probes: HashMap<Uuid, ProbeState>,
+    /// (down, certificate) per check.
+    checks: HashMap<Uuid, (Condition, Condition)>,
 }
 
 impl Engine {
     pub fn new(started: DateTime<Utc>) -> Self {
-        Self { started, probes: HashMap::new() }
+        Self { started, probes: HashMap::new(), checks: HashMap::new() }
+    }
+
+    pub fn tick_checks(
+        &mut self,
+        now: DateTime<Utc>,
+        settings: &AlertSettings,
+        observations: &[CheckObservation],
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        let remind_after = settings.mail.remind_after_secs;
+        self.checks.retain(|id, _| observations.iter().any(|o| o.id == *id));
+        for o in observations {
+            let (down, cert) = self.checks.entry(o.id).or_default();
+            let mut settle = |c: &mut Condition, level: u8, alarm: &str, what: String| {
+                let before = c.level;
+                let Some(remind) = c.settle(level, now, remind_after) else { return };
+                let word = match level {
+                    CRITICAL => "LARM",
+                    WARNING => "VARNING",
+                    _ => "OK",
+                };
+                let again = if remind { "PÅMINNELSE " } else { "" };
+                events.push(Event {
+                    to: settings.recipients(None).to_vec(),
+                    mail: level >= before || settings.mail.send_ok,
+                    line: format!("{again}{word} {}: {what}", o.name),
+                    server_id: o.id,
+                    server: o.name.clone(),
+                    alarm: alarm.into(),
+                    status: status(level),
+                    reminder: remind,
+                    value: None,
+                    limit: None,
+                    time: now,
+                })
+            };
+            let r = &o.result;
+            if r.failures >= DOWN_AFTER {
+                settle(down, CRITICAL, "check:down", format!("svarar inte ({})", r.detail));
+            } else if r.ok {
+                settle(down, OK, "check:down", "svarar igen".into());
+            }
+            if let Some(days) = r.cert_days {
+                let level = if days <= CERT_CRITICAL_DAYS {
+                    CRITICAL
+                } else if days < CERT_WARN_DAYS {
+                    WARNING
+                } else {
+                    OK
+                };
+                let what = if level == OK {
+                    "certifikatet är förnyat".to_string()
+                } else {
+                    format!("certifikatet går ut om {days} dagar")
+                };
+                settle(cert, level, "check:cert", what);
+            }
+        }
+        events
     }
 
     pub fn tick(
@@ -488,6 +561,18 @@ pub fn default_settings(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<
     Ok(s)
 }
 
+async fn observe_checks(state: &AppState) -> sqlx::Result<Vec<CheckObservation>> {
+    let all = crate::checks::list(&state.pool).await?;
+    let results = state.check_results.read().unwrap();
+    Ok(all
+        .into_iter()
+        .filter_map(|c| {
+            let result = results.get(&c.id)?.clone();
+            Some(CheckObservation { id: c.id, name: c.name, result })
+        })
+        .collect())
+}
+
 async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
     let mut out = Vec::new();
     let silences = db::silences(&state.pool).await?;
@@ -577,10 +662,11 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
             }
         }
         ticks += 1;
-        match observe(&state).await {
-            Ok(obs) => {
+        match tokio::try_join!(observe(&state), observe_checks(&state)) {
+            Ok((obs, checks)) => {
                 let settings = state.alert_settings.read().unwrap().clone();
-                let events = engine.tick(Utc::now(), &settings, &obs);
+                let mut events = engine.tick(Utc::now(), &settings, &obs);
+                events.extend(engine.tick_checks(Utc::now(), &settings, &checks));
                 for event in events.iter().filter(|e| !e.reminder) {
                     if let Err(e) = db::record_alarm(&state.pool, event).await {
                         tracing::error!(error = %e, "could not record an alarm");
@@ -786,6 +872,32 @@ mod tests {
                 "LARM tellus: tjänsten nginx.service körs inte"
             ]
         );
+    }
+
+    #[test]
+    fn a_check_alarms_after_two_failures_and_before_the_certificate_runs_out() {
+        let mut e = Engine::new(at(0));
+        let s = AlertSettings::default();
+        let check = |failures: u32, cert_days| CheckObservation {
+            id: Uuid::from_u128(7),
+            name: "sajten".into(),
+            result: crate::checks::CheckResult {
+                ok: failures == 0,
+                detail: "HTTP 500".into(),
+                cert_days,
+                failures,
+                at: at(0),
+            },
+        };
+        let mut lines = |t, o| -> Vec<String> {
+            e.tick_checks(at(t), &s, &[o]).into_iter().map(|e| e.line).collect()
+        };
+        assert!(lines(0, check(0, Some(90))).is_empty());
+        assert!(lines(60, check(1, Some(90))).is_empty());
+        assert_eq!(lines(120, check(2, Some(90))), ["LARM sajten: svarar inte (HTTP 500)"]);
+        assert_eq!(lines(180, check(0, Some(90))), ["OK sajten: svarar igen"]);
+        assert_eq!(lines(240, check(0, Some(10))), ["VARNING sajten: certifikatet går ut om 10 dagar"]);
+        assert_eq!(lines(300, check(0, Some(90))), ["OK sajten: certifikatet är förnyat"]);
     }
 
     #[test]

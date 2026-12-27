@@ -71,6 +71,14 @@ sudo usermod -aG docker shawk && sudo systemctl restart shawk-probe
 Access to Docker is as powerful as root on that host, so add it only where you
 want container alarms.
 
+## Checks
+
+Under **Checks** in the web dashboard, the server itself watches addresses once
+a minute: an HTTP(S) address (below status 400 is up, redirects are not
+followed) or a `host:port`. Two failures in a row alarm. For HTTPS it also warns
+when the certificate has under 14 days left, critically at 3. Checks run from
+where `shawk-server` runs, so `localhost` means the server (or its container).
+
 ## Running it with Docker Compose
 
 This is the easiest way to run the server + dashboard together, and is

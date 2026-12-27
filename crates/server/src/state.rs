@@ -20,6 +20,8 @@ pub struct AppState {
     /// Latest network rate and process names per probe.
     pub live: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<uuid::Uuid, crate::alerts::Live>>>,
     pub alert_settings: std::sync::Arc<std::sync::RwLock<AlertSettings>>,
+    /// The latest outcome of each check.
+    pub check_results: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<uuid::Uuid, crate::checks::CheckResult>>>,
     pub mail_configured: bool,
     pub webhook_configured: bool,
 }
@@ -42,6 +44,7 @@ impl AppState {
             trusted_proxies,
             live: Default::default(),
             alert_settings: Default::default(),
+            check_results: Default::default(),
             mail_configured: false,
             webhook_configured: false,
         }

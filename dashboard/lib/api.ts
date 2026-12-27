@@ -206,3 +206,33 @@ async function changeProbe(path: string, method: string, body?: unknown): Promis
 export const renameProbe = (id: string, name: string) => changeProbe(id, "PATCH", { name });
 export const removeProbe = (id: string) => changeProbe(id, "DELETE");
 export const silenceProbe = (id: string, minutes: number) => changeProbe(`${id}/silence`, "PUT", { minutes });
+
+export interface Check {
+  id: string;
+  name: string;
+  kind: "http" | "tcp";
+  target: string;
+  result: { ok: boolean; detail: string; cert_days: number | null; at: string } | null;
+}
+
+export async function fetchChecks(): Promise<Check[]> {
+  const res = await fetch(`${API_URL}/api/checks`, { cache: "no-store", credentials: "include" });
+  if (!res.ok) throw new Error(`Couldn't load the checks (${res.status}).`);
+  return res.json();
+}
+
+export async function addCheck(check: Pick<Check, "name" | "kind" | "target">): Promise<void> {
+  const res = await fetch(`${API_URL}/api/checks`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(check),
+  });
+  if (res.status === 400) throw new Error("Use a name, and a full http(s) address or host:port.");
+  if (!res.ok) throw new Error(`Couldn't add the check (${res.status}).`);
+}
+
+export async function removeCheck(id: string): Promise<void> {
+  const res = await fetch(`${API_URL}/api/checks/${id}`, { method: "DELETE", credentials: "include" });
+  if (!res.ok) throw new Error(`Couldn't remove it (${res.status}).`);
+}
