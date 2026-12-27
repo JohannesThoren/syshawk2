@@ -173,11 +173,6 @@ pub struct TrendRow {
     pub disk: Option<f64>,
     pub rx: Option<f64>,
     pub tx: Option<f64>,
-    pub cpu_low: Option<f64>,
-    pub mem_low: Option<f64>,
-    pub disk_low: Option<f64>,
-    pub rx_low: Option<f64>,
-    pub tx_low: Option<f64>,
 }
 
 pub async fn newest_rollup(pool: &PgPool, probe_id: Uuid) -> sqlx::Result<Option<DateTime<Utc>>> {
@@ -219,19 +214,15 @@ pub async fn roll_up(
             SELECT *, CASE WHEN secs BETWEEN 0.5 AND 120 THEN secs END AS span FROM samples
             WHERE time >= $2
         )
-        INSERT INTO rollups
-            (probe_id, time, cpu, mem, disk, rx, tx, cpu_low, mem_low, disk_low, rx_low, tx_low)
+        INSERT INTO rollups (probe_id, time, cpu, mem, disk, rx, tx)
         SELECT
             $1, to_timestamp(floor(extract(epoch FROM time) / $3) * $3),
-            max(cpu), max(mem), max(disk), max(rx / span), max(tx / span),
-            min(cpu), min(mem), min(disk), min(rx / span), min(tx / span)
+            max(cpu), max(mem), max(disk), max(rx / span), max(tx / span)
         FROM rated
         GROUP BY 2
         ON CONFLICT (probe_id, time) DO UPDATE SET
             cpu = EXCLUDED.cpu, mem = EXCLUDED.mem, disk = EXCLUDED.disk,
-            rx = EXCLUDED.rx, tx = EXCLUDED.tx,
-            cpu_low = EXCLUDED.cpu_low, mem_low = EXCLUDED.mem_low, disk_low = EXCLUDED.disk_low,
-            rx_low = EXCLUDED.rx_low, tx_low = EXCLUDED.tx_low
+            rx = EXCLUDED.rx, tx = EXCLUDED.tx
         "#,
     )
     .bind(probe_id)
@@ -262,9 +253,7 @@ pub async fn trend(
         SELECT
             floor(extract(epoch FROM time) / $3)::bigint AS bucket,
             max(cpu) AS cpu, max(mem) AS mem, max(disk) AS disk,
-            max(rx) AS rx, max(tx) AS tx,
-            min(cpu_low) AS cpu_low, min(mem_low) AS mem_low, min(disk_low) AS disk_low,
-            min(rx_low) AS rx_low, min(tx_low) AS tx_low
+            max(rx) AS rx, max(tx) AS tx
         FROM rollups
         WHERE probe_id = $1 AND time >= $2
         GROUP BY 1

@@ -140,22 +140,15 @@ fn fill(rows: Vec<db::TrendRow>, first: i64, range: Range) -> Vec<TrendPoint> {
     (first..first + range.buckets())
         .filter_map(|bucket| {
             while rows.next_if(|r| r.bucket < bucket).is_some() {}
-            let (values, low) = rows
-                .next_if(|r| r.bucket == bucket)
-                .map(|r| {
-                    let high = TrendValues { cpu: r.cpu, mem: r.mem, disk: r.disk, rx: r.rx, tx: r.tx };
-                    let low = TrendValues {
-                        cpu: r.cpu_low,
-                        mem: r.mem_low,
-                        disk: r.disk_low,
-                        rx: r.rx_low,
-                        tx: r.tx_low,
-                    };
-                    (high, low)
-                })
-                .unwrap_or_default();
+            let values = rows.next_if(|r| r.bucket == bucket).map(|r| TrendValues {
+                cpu: r.cpu,
+                mem: r.mem,
+                disk: r.disk,
+                rx: r.rx,
+                tx: r.tx,
+            });
             let time = DateTime::from_timestamp(bucket * range.bucket_secs(), 0)?;
-            Some(TrendPoint { time, values, low })
+            Some(TrendPoint { time, values: values.unwrap_or_default() })
         })
         .collect()
 }
@@ -165,19 +158,7 @@ mod tests {
     use super::*;
 
     fn row(bucket: i64, cpu: f64) -> db::TrendRow {
-        db::TrendRow {
-            bucket,
-            cpu: Some(cpu),
-            cpu_low: Some(cpu / 2.0),
-            mem: None,
-            mem_low: None,
-            disk: None,
-            disk_low: None,
-            rx: None,
-            rx_low: None,
-            tx: None,
-            tx_low: None,
-        }
+        db::TrendRow { bucket, cpu: Some(cpu), mem: None, disk: None, rx: None, tx: None }
     }
 
     #[test]
@@ -186,7 +167,6 @@ mod tests {
         assert_eq!(points.len(), 288);
         assert_eq!(points[0].values.cpu, None);
         assert_eq!(points[1].values.cpu, Some(2.0));
-        assert_eq!(points[1].low.cpu, Some(1.0));
         assert_eq!(points[1].time.timestamp(), 101 * 300);
     }
 }
