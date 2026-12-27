@@ -3,6 +3,9 @@ use axum::http::{header::ORIGIN, HeaderMap, HeaderValue};
 /// Parses DASHBOARD_ORIGIN into the exact form browsers send in `Origin`.
 pub fn parse_origin(raw: &str) -> anyhow::Result<HeaderValue> {
     let origin = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+    // Browsers leave the default port out of `Origin`.
+    let default_port = if origin.starts_with("https://") { ":443" } else { ":80" };
+    let origin = origin.strip_suffix(default_port).unwrap_or(&origin).to_string();
     let host = origin
         .strip_prefix("https://")
         .or_else(|| origin.strip_prefix("http://"));
@@ -23,6 +26,13 @@ mod tests {
     #[test]
     fn trailing_slash_is_stripped() {
         assert_eq!(parse_origin("https://a.example/").unwrap(), "https://a.example");
+    }
+
+    #[test]
+    fn default_port_is_stripped() {
+        assert_eq!(parse_origin("https://a.example:443").unwrap(), "https://a.example");
+        assert_eq!(parse_origin("http://a.example:80/").unwrap(), "http://a.example");
+        assert_eq!(parse_origin("https://a.example:80").unwrap(), "https://a.example:80");
     }
 
     #[test]

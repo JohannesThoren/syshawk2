@@ -49,7 +49,8 @@ fi
 
 echo "==> Installing to $INSTALL_DIR..."
 mkdir -p "$INSTALL_DIR"
-cp target/release/shawk-probe "$INSTALL_DIR/shawk-probe"
+# install replaces the file, so this also works while the probe is running.
+install -m 755 target/release/shawk-probe "$INSTALL_DIR/shawk-probe"
 
 cat > "$INSTALL_DIR/probe.toml" <<CONF
 server_url = "$SERVER_URL"
@@ -66,7 +67,8 @@ chmod 755 "$INSTALL_DIR/shawk-probe"
 echo "==> Installing systemd service..."
 cp deploy/shawk-probe.service /etc/systemd/system/shawk-probe.service
 systemctl daemon-reload
-systemctl enable --now shawk-probe
+systemctl enable shawk-probe
+systemctl restart shawk-probe
 
 echo
 echo "Done. shawk-probe is running and reporting to $SERVER_URL"

@@ -64,7 +64,7 @@ close to how this is meant to be deployed on a real box.
 
 ```bash
 cp .env.example .env
-# edit .env: set POSTGRES_PASSWORD, ADMIN_TOKEN (openssl rand -hex 32),
+# edit .env: set POSTGRES_PASSWORD, ADMIN_TOKEN (openssl rand -hex 32), DASHBOARD_ORIGIN,
 # DASHBOARD_GROUP, and PUBLIC_API_URL (see the comments in .env.example -
 # PUBLIC_API_URL must be reachable from the *browser*, not just the
 # compose network)
@@ -86,21 +86,30 @@ mapping (root, or rootless Docker configured accordingly) - same
 constraint as running `shawk-server` directly, just via a bind mount
 instead of `SupplementaryGroups=`.
 
-Register a probe the same way as below, against `http://<host>:8088`.
+Register a probe the same way as below, against the server's URL (from another
+machine, `http://<host>:8088` needs `HOST_BIND` set).
 
 ## Upgrading from a version with the remote terminal
 
-Update the server and dashboard first; old probes keep reporting. Then, on
-each monitored machine, pull the repo and rerun `install-probe.sh` with the
-URL and token found in `/opt/shawk/probe.toml`, and restart the service
-(`sudo systemctl restart shawk-probe`). Remove any sudo rights you gave the
-`shawk` user for the terminal.
+1. Add `DASHBOARD_ORIGIN` to your existing `.env`: the address you open the
+   dashboard at, e.g. `https://syshawk.example.com`.
+2. **Ports 8088 and 3030 now listen on `127.0.0.1` only.** If probes or your
+   reverse proxy connect to the server's LAN or bridge address, set
+   `HOST_BIND` to that address, or point the probes at the HTTPS proxy URL.
+3. Update the server and dashboard, then check that snapshots still arrive.
+4. On each monitored machine, pull the repo and rerun `install-probe.sh`
+   with the URL and token from `/opt/shawk/probe.toml` (and your interval, if
+   changed; the script rewrites that file). Do this soon: old probes keep
+   sending their token to the removed control URL until upgraded.
+5. Remove any sudo rights you gave the `shawk` user for the terminal.
 
 ## Security settings
 
 - `DASHBOARD_ORIGIN` (required): the only browser origin the API accepts.
 - `HOST_BIND` (default `127.0.0.1`): where ports 8088 and 3030 are published.
-- `TRUSTED_PROXIES`: proxy IPs whose `X-Real-IP` header is trusted.
+- `TRUSTED_PROXIES`: proxy IPs whose `X-Real-IP` header is trusted. The proxy
+  must overwrite that header. The "login failed" log line shows the IP the
+  server sees.
 - The session cookie is `Secure`, so logging in over plain HTTP on a LAN
   address does not work. Use HTTPS.
 - Five failed logins per username or IP block further tries for 15 minutes.
