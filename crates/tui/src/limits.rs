@@ -93,7 +93,7 @@ impl Editor {
             rows.extend(s.mounts.iter().map(|m| rule(Target::Mount(m.clone()), m)));
             let own = self.config.settings.servers.get(&s.id);
             let watched = own.into_iter().flat_map(|o| o.processes.keys());
-            rows.extend(watched.map(|p| rule(Target::Process(p.clone()), &format!("proc {p}"))));
+            rows.extend(watched.map(|p| rule(Target::Process(p.clone()), &if p.contains(':') { p.clone() } else { format!("proc {p}") })));
         }
         rows.push(Row::Recipients);
         if self.server().is_none() {
@@ -302,7 +302,7 @@ impl Editor {
         }
         let typed = self.typing.as_ref().map(|(field, text)| {
             let what = match field {
-                Field::Process => "watch process",
+                Field::Process => "watch name, service:x or docker:x",
                 Field::Recipients => "recipients",
             };
             format!(" {what}: {text}_")

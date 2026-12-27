@@ -17,6 +17,20 @@ pub struct Snapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub process_names: Vec<String>,
     pub load_average: LoadAverage,
+    /// systemd services and containers. Empty from older probes.
+    #[serde(default)]
+    pub services: Vec<ServiceInfo>,
+}
+
+/// A service or container. `name` is what an alarm watches: `service:nginx` or
+/// `docker:web`. The bare `service:` and `docker:` entries only say that the
+/// probe could list that kind at all.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ServiceInfo {
+    pub name: String,
+    pub up: bool,
+    /// As systemd or Docker words it.
+    pub state: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

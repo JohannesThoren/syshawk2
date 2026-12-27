@@ -1,5 +1,6 @@
 mod collector;
 mod config;
+mod services;
 
 use collector::Collector;
 use config::ProbeConfig;
@@ -34,7 +35,8 @@ async fn run_metrics_loop(cfg: ProbeConfig) -> anyhow::Result<()> {
 
     loop {
         interval.tick().await;
-        let snapshot = collector.collect();
+        let mut snapshot = collector.collect();
+        snapshot.services = services::list().await;
         let body = IngestRequest { snapshot };
 
         match client

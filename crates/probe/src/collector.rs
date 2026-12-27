@@ -121,6 +121,8 @@ impl Collector {
             network,
             processes,
             process_names,
+            // Filled in by the caller: asking systemd and Docker is async.
+            services: Vec::new(),
             load_average: LoadAverage {
                 one: load.one,
                 five: load.five,

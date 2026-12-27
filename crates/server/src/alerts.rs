@@ -4,7 +4,7 @@
 use crate::{db, state::AppState};
 use chrono::{DateTime, Utc};
 use serde::Serialize;
-use shawk_common::{AlertSettings, Rule, Snapshot, Target, OFFLINE_THRESHOLD_SECS};
+use shawk_common::{AlertSettings, Rule, ServiceInfo, Snapshot, Target, OFFLINE_THRESHOLD_SECS};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -21,6 +21,7 @@ pub struct Live {
     /// (down, up) over all real interfaces. `None` until a second snapshot.
     pub bytes_per_sec: Option<(f64, f64)>,
     pub processes: Vec<String>,
+    pub services: Vec<ServiceInfo>,
 }
 
 impl Live {
@@ -43,6 +44,7 @@ impl Live {
                 .filter(|s| (1.0..=120.0).contains(s))
                 .map(|s| (down as f64 / s, up as f64 / s)),
             processes: s.process_names.iter().take(4000).cloned().collect(),
+            services: s.services.iter().take(1100).cloned().collect(),
         }
     }
 }
@@ -56,6 +58,8 @@ pub struct Observation {
     pub readings: Vec<(Target, String, f64)>,
     /// Running process names; empty means unknown.
     pub processes: Vec<String>,
+    /// Services and containers, for the same kind of watch.
+    pub services: Vec<ServiceInfo>,
     /// Under maintenance: nothing is judged or said.
     pub silenced: bool,
 }
@@ -125,6 +129,7 @@ fn alarm_key(target: &Target) -> String {
         Target::NetworkDown => "network_down".into(),
         Target::NetworkUp => "network_up".into(),
         Target::Mount(m) => format!("disk:{m}"),
+        Target::Process(p) if p.starts_with("service:") || p.starts_with("docker:") => p.clone(),
         Target::Process(p) => format!("process:{p}"),
     }
 }
@@ -158,6 +163,37 @@ impl Condition {
 struct ProbeState {
     offline: Condition,
     conditions: HashMap<String, Condition>,
+}
+
+/// How a watched name is called in messages.
+fn watch_label(name: &str) -> String {
+    match name.split_once(':') {
+        Some(("service", unit)) => format!("tjänsten {unit}"),
+        Some(("docker", container)) => format!("containern {container}"),
+        _ => format!("processen {name}"),
+    }
+}
+
+/// The reverse of `watch_label`; `None` for labels that are not watches.
+fn watch_of(label: &str) -> Option<&str> {
+    label
+        .strip_prefix("processen ")
+        .or_else(|| label.strip_prefix("bevakningen "))
+}
+
+/// `None` when the probe could not tell.
+fn is_running(name: &str, o: &Observation) -> Option<bool> {
+    if let Some(kind) = ["service:", "docker:"].into_iter().find(|k| name.starts_with(k)) {
+        let listed = o.services.iter().any(|s| s.name == kind);
+        let wanted = name.strip_suffix(".service").unwrap_or(name);
+        return listed.then(|| o.services.iter().any(|s| s.name == wanted && s.up));
+    }
+    // Linux cuts process names at 15 bytes.
+    (!o.processes.is_empty()).then(|| {
+        o.processes
+            .iter()
+            .any(|p| p == name || (p.len() == 15 && name.as_bytes().starts_with(p.as_bytes())))
+    })
 }
 
 /// Turns observations into the lines worth mailing.
@@ -245,21 +281,16 @@ impl Engine {
 
             let mut readings = o.readings.clone();
             let watched = settings.servers.get(&o.id).map(|s| &s.processes);
-            if let (Some(watched), false) = (watched, o.processes.is_empty()) {
-                for name in watched.keys() {
-                    // Linux cuts process names at 15 bytes.
-                    let running = o.processes.iter().any(|p| {
-                        p == name || (p.len() == 15 && name.as_bytes().starts_with(p.as_bytes()))
-                    });
+            for name in watched.into_iter().flat_map(|w| w.keys()) {
+                if let Some(running) = is_running(name, o) {
                     let missing = if running { 0.0 } else { 1.0 };
-                    readings.push((Target::Process(name.clone()), format!("processen {name}"), missing));
+                    let key = if name.contains(':') { "bevakningen" } else { "processen" };
+                    readings.push((Target::Process(name.clone()), format!("{key} {name}"), missing));
                 }
             }
             // Forget watches that were removed.
             state.conditions.retain(|label, _| {
-                label.strip_prefix("processen ").map_or(true, |n| {
-                    watched.is_some_and(|w| w.contains_key(n))
-                })
+                watch_of(label).map_or(true, |n| watched.is_some_and(|w| w.contains_key(n)))
             });
 
             for (target, label, value) in &readings {
@@ -298,8 +329,8 @@ impl Engine {
                     _ => "OK",
                 };
                 let what = match target {
-                    Target::Process(_) if level == OK => format!("{label} körs"),
-                    Target::Process(_) => format!("{label} körs inte"),
+                    Target::Process(p) if level == OK => format!("{} körs", watch_label(p)),
+                    Target::Process(p) => format!("{} körs inte", watch_label(p)),
                     _ => {
                         let unit = target.unit();
                         let gap = if unit == "%" { "" } else { " " };
@@ -470,7 +501,8 @@ async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
             readings: latest
                 .and_then(|r| r.into_snapshot().ok())
                 .map_or_else(Vec::new, |s| readings(&s, live.as_ref())),
-            processes: live.map(|l| l.processes).unwrap_or_default(),
+            processes: live.as_ref().map(|l| l.processes.clone()).unwrap_or_default(),
+            services: live.map(|l| l.services).unwrap_or_default(),
             silenced: silences.contains_key(&row.id),
         });
     }
@@ -606,6 +638,7 @@ mod tests {
                 (Target::Mount("/".into()), "disk /".into(), disk),
             ],
             processes: Vec::new(),
+            services: Vec::new(),
             silenced: false,
         }
     }
@@ -723,6 +756,35 @@ mod tests {
         assert_eq!(
             e.tick(at(20), &[with(20, &["nginx", "systemd-resolve"])]),
             ["OK tellus: processen nginx körs"]
+        );
+    }
+
+    #[test]
+    fn watched_services_and_containers_alarm_when_down() {
+        let id = Uuid::from_u128(1);
+        let mut e = Harness::new(0);
+        for name in ["service:nginx.service", "docker:web"] {
+            e.1.set(Some(id), &Target::Process(name.into()), Rule::new(0.0, 0));
+        }
+        let with = |t, services: &[(&str, bool)]| Observation {
+            services: services
+                .iter()
+                .map(|(n, up)| ServiceInfo { name: n.to_string(), up: *up, state: String::new() })
+                .collect(),
+            ..obs(t, 1.0, 1.0)
+        };
+        assert!(e.tick(at(0), &[with(0, &[])]).is_empty(), "unknown is not down");
+        let up = [("service:", true), ("service:nginx", true), ("docker:", true), ("docker:web", true)];
+        assert!(e.tick(at(10), &[with(10, &up)]).is_empty());
+        let down = [("service:", true), ("docker:", true), ("docker:web", false)];
+        let mut lines = e.tick(at(20), &[with(20, &down)]);
+        lines.sort();
+        assert_eq!(
+            lines,
+            [
+                "LARM tellus: containern web körs inte",
+                "LARM tellus: tjänsten nginx.service körs inte"
+            ]
         );
     }
 

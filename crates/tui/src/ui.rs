@@ -84,8 +84,12 @@ fn detail(f: &mut Frame, area: Rect, app: &App) {
     let up = s.uptime_secs;
     f.render_widget(
         Line::from(format!(
-            " {} · {} · load {:.2} · up {}d {}h",
-            s.hostname, s.cpu.brand, s.load_average.one, up / 86400, up % 86400 / 3600
+            " {} · {} · load {:.2} · up {}d {}h{}",
+            s.hostname, s.cpu.brand, s.load_average.one, up / 86400, up % 86400 / 3600,
+            match s.services.iter().filter(|s| !s.up).count() {
+                0 => String::new(),
+                n => format!(" · {n} services down"),
+            }
         )),
         head,
     );

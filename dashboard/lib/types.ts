@@ -46,6 +46,7 @@ export interface LoadAverage {
 }
 
 export interface Snapshot {
+  services?: { name: string; up: boolean; state: string }[];
   hostname: string;
   timestamp: string;
   uptime_secs: number;

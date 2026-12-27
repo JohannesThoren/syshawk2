@@ -57,6 +57,20 @@ no longer reads `/etc/shadow`.
 - **Rename** and **Remove**: on the server's page. Removing deletes its
   measurements and stops its key from working.
 
+## Services and containers
+
+Watch a systemd service or a container the same way as a process: in the alarm
+settings for one server, add `service:nginx` or `docker:web`. The probe lists
+services without extra rights. To list containers, the `shawk` user needs access
+to Docker:
+
+```bash
+sudo usermod -aG docker shawk && sudo systemctl restart shawk-probe
+```
+
+Access to Docker is as powerful as root on that host, so add it only where you
+want container alarms.
+
 ## Running it with Docker Compose
 
 This is the easiest way to run the server + dashboard together, and is

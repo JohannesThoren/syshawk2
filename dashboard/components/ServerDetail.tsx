@@ -6,6 +6,7 @@ import { fetchHistory, formatBytes, formatUptime, timeAgo, TrendRange } from "@/
 import { TrendView } from "./TrendView";
 import { StatusBadge } from "./StatusBadge";
 import { ServerActions } from "./ServerActions";
+import { ServiceList } from "./ServiceList";
 import { DiskList } from "./DiskList";
 import { severityColor } from "@/lib/severity";
 import { useGraphSettings } from "@/lib/useGraphSettings";
@@ -215,6 +216,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           onClose={() => setOpenMetric(null)}
         />
       )}
+      {!!latest.services?.length && <ServiceList services={latest.services} />}
+
       <section className="space-y-3">
         <h2 className="section-title">top processes</h2>
         <ProcessTable processes={latest.processes} />

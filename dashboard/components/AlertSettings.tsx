@@ -95,7 +95,7 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
       >
         <label className="flex w-full items-center gap-2 break-all">
           <input type="checkbox" checked={rule.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
-          {watch ? `process ${label}` : label}
+          {watch && !label.includes(":") ? `process ${label}` : label}
           {unit && <span className="text-muted">({unit})</span>}
         </label>
         {unit && (
@@ -172,8 +172,8 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
         {rows.map(row)}
         {id && (
           <div className="flex gap-2">
-            <input className="input min-w-0 flex-1 font-mono" placeholder="process name, e.g. nginx"
-              aria-label="process to watch" maxLength={64} value={process}
+            <input className="input min-w-0 flex-1 font-mono" placeholder="nginx, service:nginx or docker:web"
+              aria-label="process, service or container to watch" maxLength={64} value={process}
               onChange={(e) => setProcess(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key !== "Enter") return;
