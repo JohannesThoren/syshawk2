@@ -45,12 +45,12 @@ export function MetricCard({
               </button>
             ))}
           </div>
-          {!mirror && <select className="input !w-auto font-mono" aria-label={`graph type of ${label}`}
+          <select className="input !w-auto font-mono" aria-label={`graph type of ${label}`}
             value={setting.type} onChange={(e) => onChange({ type: e.target.value as GraphType })}>
             {TYPES.map((t) => (
               <option key={t} value={t}>{t}</option>
             ))}
-          </select>}
+          </select>
         </div>
       )}
       <button onClick={onClick}

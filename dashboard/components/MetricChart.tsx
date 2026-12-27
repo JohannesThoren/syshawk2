@@ -23,8 +23,7 @@ export function MetricChart({
   max?: number;
   height: number;
   type: GraphType;
-  /** Network graph, as in btop: filled columns, the second series downwards
-   *  from a middle line. Overrides type. */
+  /** Draw the second series downwards from a middle line. */
   mirror?: boolean;
   /** With mirror: use the same scale above and below. */
   sync?: boolean;
@@ -44,12 +43,17 @@ export function MetricChart({
     )
   );
   const domain: [number, number | "dataMax"] = mirrored ? [-1, 1] : [0, max ?? "dataMax"];
-  const axis = <YAxis hide domain={domain} />;
+  const axis = (
+    <>
+      <YAxis hide domain={domain} />
+      {mirrored && <ReferenceLine y={0} stroke="var(--lg-line)" />}
+    </>
+  );
   const margin = { top: 4, right: 0, bottom: 0, left: 0 };
 
   return (
     <ResponsiveContainer width="100%" height={height}>
-      {!mirrored && type === "area" ? (
+      {type === "area" ? (
         <AreaChart data={points} margin={margin}>
           {axis}
           {series.map((s, n) => (
@@ -57,7 +61,7 @@ export function MetricChart({
               fill={s.color} fillOpacity={0.15} isAnimationActive={false} />
           ))}
         </AreaChart>
-      ) : !mirrored && type === "line" ? (
+      ) : type === "line" ? (
         <LineChart data={points} margin={margin}>
           {axis}
           {series.map((s, n) => (
@@ -67,9 +71,8 @@ export function MetricChart({
         </LineChart>
       ) : (
         <BarChart data={points} margin={margin} stackOffset={mirrored ? "sign" : "none"}
-          barCategoryGap={mirrored ? 0 : 1} barGap={0}>
+          barCategoryGap={1} barGap={0}>
           {axis}
-          {mirrored && <ReferenceLine y={0} stroke="var(--lg-line)" />}
           {series.map((s, n) => (
             <Bar key={n} dataKey={`v${n}`} stackId={mirrored ? "net" : undefined}
               fill={s.color} isAnimationActive={false} />

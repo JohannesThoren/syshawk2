@@ -22,7 +22,7 @@ const DEFAULTS: Record<GraphId, GraphSetting> = {
   cpu: { size: "s", type: "area" },
   memory: { size: "s", type: "area" },
   disk: { size: "s", type: "area" },
-  network: { size: "l", type: "area" },
+  network: { size: "l", type: "line" },
 };
 const KEY = "graph-settings";
 
