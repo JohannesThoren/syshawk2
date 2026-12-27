@@ -277,8 +277,8 @@ is sent for it.
 
 ## History
 
-The dashboards show live data, and 24 h, 7 d or 30 d (`t` in `shawk-tui`) with
-averages and peaks. The server summarises snapshots into 5 minute blocks once a
+The dashboards show live data, and 24 h, 7 d or 30 d (`t` in `shawk-tui`) showing
+the peaks. The server summarises snapshots into 5 minute blocks once a
 minute; both are kept for 30 days.
 
 ## Not yet built
