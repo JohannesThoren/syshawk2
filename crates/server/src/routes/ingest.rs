@@ -39,6 +39,14 @@ async fn ingest(
         .await
         .map_err(internal_error)?;
 
+    {
+        let mut live = state.live.write().unwrap();
+        let next = crate::alerts::Live::new(live.get(&probe.id), now, &req.snapshot);
+        live.insert(probe.id, next);
+    }
+    // Only the alarms need every process name.
+    req.snapshot.process_names = Vec::new();
+
     // Best-effort broadcast to any connected dashboards; ignore if nobody's listening.
     let _ = state.events.send(WsEvent::Snapshot {
         probe_id: probe.id,

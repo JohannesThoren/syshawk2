@@ -103,6 +103,9 @@ impl Collector {
                 status: p.status().to_string(),
             })
             .collect();
+        let mut process_names: Vec<String> = processes.iter().map(|p| p.name.clone()).collect();
+        process_names.sort();
+        process_names.dedup();
         processes.sort_by(|a, b| b.cpu_usage_pct.partial_cmp(&a.cpu_usage_pct).unwrap());
         processes.truncate(self.top_processes);
 
@@ -117,6 +120,7 @@ impl Collector {
             disks,
             network,
             processes,
+            process_names,
             load_average: LoadAverage {
                 one: load.one,
                 five: load.five,

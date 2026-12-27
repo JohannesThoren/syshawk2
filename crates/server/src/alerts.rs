@@ -9,30 +9,111 @@ use uuid::Uuid;
 /// Unsent lines kept while the mailer is unreachable.
 const MAX_QUEUED: usize = 200;
 
+/// What only the live ingest stream knows, kept in memory.
+#[derive(Clone)]
+pub struct Live {
+    pub at: DateTime<Utc>,
+    /// Both directions, all real interfaces. `None` until a second snapshot.
+    pub bytes_per_sec: Option<f64>,
+    pub processes: Vec<String>,
+}
+
+impl Live {
+    pub fn new(previous: Option<&Live>, now: DateTime<Utc>, s: &Snapshot) -> Self {
+        let bytes: u64 = s
+            .network
+            .iter()
+            // Loopback and container plumbing would count the same bytes twice.
+            .filter(|n| {
+                !["lo", "veth", "br-", "docker"].iter().any(|p| n.interface_name.starts_with(p))
+            })
+            .map(|n| n.bytes_received_delta.saturating_add(n.bytes_transmitted_delta))
+            .fold(0, u64::saturating_add);
+        let secs = previous.map(|p| (now - p.at).num_milliseconds() as f64 / 1000.0);
+        Self {
+            at: now,
+            // After a gap the delta covers an unknown time.
+            bytes_per_sec: secs
+                .filter(|s| (1.0..=120.0).contains(s))
+                .map(|s| bytes as f64 / s),
+            processes: s.process_names.iter().take(4000).cloned().collect(),
+        }
+    }
+}
+
 /// What is known about one probe right now.
 pub struct Observation {
     pub id: Uuid,
     pub name: String,
     pub last_seen: Option<DateTime<Utc>>,
-    /// (what, shown as, percent)
+    /// (what, shown as, value in the target's unit)
     pub readings: Vec<(Target, String, f64)>,
+    /// Running process names; empty means unknown.
+    pub processes: Vec<String>,
 }
 
+/// One line for one mail.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Event {
+    pub to: Vec<String>,
+    pub line: String,
+}
+
+/// Has a value been above a limit (or back below it) for long enough?
 #[derive(Default)]
-struct Condition {
+struct Latch {
     active: bool,
     /// Since when the value has disagreed with `active`.
     since: Option<DateTime<Utc>>,
 }
 
+impl Latch {
+    fn update(&mut self, above: bool, now: DateTime<Utc>, after_secs: i64) {
+        if above == self.active {
+            self.since = None;
+        } else if (now - *self.since.get_or_insert(now)).num_seconds() >= after_secs {
+            self.active = above;
+            self.since = None;
+        }
+    }
+}
+
+const OK: u8 = 0;
+const WARNING: u8 = 1;
+const CRITICAL: u8 = 2;
+
+#[derive(Default)]
+struct Condition {
+    warning: Latch,
+    critical: Latch,
+    /// The level last reported, and when.
+    level: u8,
+    reported: Option<DateTime<Utc>>,
+}
+
+impl Condition {
+    /// The new level and whether it is a reminder, if there is something to say.
+    fn settle(&mut self, level: u8, now: DateTime<Utc>, remind_after: i64) -> Option<bool> {
+        let remind = level != OK
+            && level == self.level
+            && remind_after > 0
+            && self.reported.is_some_and(|t| (now - t).num_seconds() >= remind_after);
+        if level == self.level && !remind {
+            return None;
+        }
+        self.level = level;
+        self.reported = Some(now);
+        Some(remind)
+    }
+}
+
 #[derive(Default)]
 struct ProbeState {
-    offline: bool,
+    offline: Condition,
     conditions: HashMap<String, Condition>,
 }
 
-/// Turns observations into the lines worth mailing: one when something breaks,
-/// one when it recovers.
+/// Turns observations into the lines worth mailing.
 pub struct Engine {
     /// Silence before this is our own downtime, not the probe's.
     started: DateTime<Utc>,
@@ -49,34 +130,69 @@ impl Engine {
         now: DateTime<Utc>,
         settings: &AlertSettings,
         observations: &[Observation],
-    ) -> Vec<String> {
-        let mut lines = Vec::new();
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        let remind_after = settings.mail.remind_after_secs;
         self.probes.retain(|id, _| observations.iter().any(|o| o.id == *id));
         for o in observations {
             // A probe that has never reported is not broken, just not installed.
             let Some(last_seen) = o.last_seen else { continue };
             let state = self.probes.entry(o.id).or_default();
             let fresh = (now - last_seen).num_seconds() <= OFFLINE_THRESHOLD_SECS;
+            let to = settings.recipients(Some(o.id));
+            let mut say = |line: String| events.push(Event { to: to.to_vec(), line });
 
             let offline = settings.rule(Some(o.id), &Target::Offline);
             if !offline.enabled {
-                state.offline = false;
-            } else if !state.offline
-                && (now - last_seen.max(self.started)).num_seconds() > offline.after_secs
-            {
-                state.offline = true;
-                lines.push(format!("LARM {}: offline", o.name));
-            } else if state.offline && fresh {
-                state.offline = false;
-                lines.push(format!("OK {}: online igen", o.name));
+                state.offline = Condition::default();
+            } else {
+                let silent = (now - last_seen.max(self.started)).num_seconds() > offline.after_secs;
+                let level = if silent {
+                    CRITICAL
+                } else if fresh {
+                    OK
+                } else {
+                    state.offline.level
+                };
+                match state.offline.settle(level, now, remind_after) {
+                    Some(true) => say(format!("PÅMINNELSE {}: fortfarande offline", o.name)),
+                    Some(false) if level == CRITICAL => say(format!("LARM {}: offline", o.name)),
+                    Some(false) if settings.mail.send_ok => {
+                        say(format!("OK {}: online igen", o.name))
+                    }
+                    _ => {}
+                }
             }
 
             if !fresh {
                 // Old readings say nothing about now.
-                state.conditions.values_mut().for_each(|c| c.since = None);
+                for c in state.conditions.values_mut() {
+                    c.warning.since = None;
+                    c.critical.since = None;
+                }
                 continue;
             }
-            for (target, label, value) in &o.readings {
+
+            let mut readings = o.readings.clone();
+            let watched = settings.servers.get(&o.id).map(|s| &s.processes);
+            if let (Some(watched), false) = (watched, o.processes.is_empty()) {
+                for name in watched.keys() {
+                    // Linux cuts process names at 15 bytes.
+                    let running = o.processes.iter().any(|p| {
+                        p == name || (p.len() == 15 && name.as_bytes().starts_with(p.as_bytes()))
+                    });
+                    let missing = if running { 0.0 } else { 1.0 };
+                    readings.push((Target::Process(name.clone()), format!("processen {name}"), missing));
+                }
+            }
+            // Forget watches that were removed.
+            state.conditions.retain(|label, _| {
+                label.strip_prefix("processen ").map_or(true, |n| {
+                    watched.is_some_and(|w| w.contains_key(n))
+                })
+            });
+
+            for (target, label, value) in &readings {
                 let rule = settings.rule(Some(o.id), target);
                 if !rule.enabled {
                     // Switched off: forget it, without claiming it recovered.
@@ -84,33 +200,72 @@ impl Engine {
                     continue;
                 }
                 let c = state.conditions.entry(label.clone()).or_default();
-                if (*value >= rule.limit) == c.active {
-                    c.since = None;
-                    continue;
+                let process = matches!(target, Target::Process(_));
+                let limit = if process { 1.0 } else { rule.limit };
+                c.critical.update(*value >= limit, now, rule.after_secs);
+                match rule.warn {
+                    Some(warn) => c.warning.update(*value >= warn, now, rule.after_secs),
+                    None => c.warning = Latch::default(),
                 }
-                let since = *c.since.get_or_insert(now);
-                if (now - since).num_seconds() < rule.after_secs {
-                    continue;
-                }
-                c.active = !c.active;
-                c.since = None;
-                lines.push(if c.active {
-                    format!("LARM {}: {label} {value:.0}% (gräns {:.0}%)", o.name, rule.limit)
+                let level = if c.critical.active {
+                    CRITICAL
+                } else if c.warning.active {
+                    WARNING
                 } else {
-                    format!("OK {}: {label} {value:.0}%", o.name)
-                });
+                    OK
+                };
+                let before = c.level;
+                let Some(remind) = c.settle(level, now, remind_after) else { continue };
+                if level < before && !settings.mail.send_ok {
+                    continue;
+                }
+                let word = match level {
+                    CRITICAL => "LARM",
+                    WARNING => "VARNING",
+                    _ => "OK",
+                };
+                let what = match target {
+                    Target::Process(_) if level == OK => format!("{label} körs"),
+                    Target::Process(_) => format!("{label} körs inte"),
+                    _ => {
+                        let unit = target.unit();
+                        let gap = if unit == "%" { "" } else { " " };
+                        let crossed = match level {
+                            CRITICAL => Some(rule.limit),
+                            WARNING => rule.warn,
+                            _ => None,
+                        };
+                        let crossed = crossed
+                            .map(|l| format!(" (gräns {l:.0}{gap}{unit})"))
+                            .unwrap_or_default();
+                        format!("{label} {value:.0}{gap}{unit}{crossed}")
+                    }
+                };
+                let again = if remind { "PÅMINNELSE " } else { "" };
+                say(format!("{again}{word} {}: {what}", o.name));
             }
         }
-        lines
+        events
     }
 }
 
-fn readings(s: &Snapshot) -> Vec<(Target, String, f64)> {
+fn readings(s: &Snapshot, live: Option<&Live>) -> Vec<(Target, String, f64)> {
     let pct = |used: u64, total: u64| if total == 0 { 0.0 } else { used as f64 / total as f64 * 100.0 };
+    let m = &s.memory;
     let mut out = vec![
         (Target::Cpu, "cpu".to_string(), s.cpu.global_usage_pct as f64),
-        (Target::Memory, "minne".to_string(), pct(s.memory.used_bytes, s.memory.total_bytes)),
+        (Target::Memory, "minne".to_string(), pct(m.used_bytes, m.total_bytes)),
     ];
+    if m.swap_total_bytes > 0 {
+        out.push((Target::Swap, "swap".to_string(), pct(m.swap_used_bytes, m.swap_total_bytes)));
+    }
+    if s.cpu.core_count > 0 {
+        let load = s.load_average.five / s.cpu.core_count as f64 * 100.0;
+        out.push((Target::Load, "load".to_string(), load));
+    }
+    if let Some(bytes) = live.and_then(|l| l.bytes_per_sec) {
+        out.push((Target::Network, "nätverk".to_string(), bytes / 1_000_000.0));
+    }
     for d in s.disks.iter().filter(|d| !d.is_removable) {
         let used = d.total_bytes.saturating_sub(d.available_bytes);
         out.push((
@@ -140,9 +295,10 @@ pub struct Mailer {
 }
 
 impl Mailer {
-    async fn send(&self, http: &reqwest::Client, lines: &[String]) -> anyhow::Result<()> {
+    /// `to` empty means the configured ALERT_TO.
+    async fn send(&self, http: &reqwest::Client, to: &[String], lines: &[String]) -> anyhow::Result<()> {
         let mut body = serde_json::json!({
-            "to": self.to,
+            "to": if to.is_empty() { &self.to[..] } else { to },
             "subject": subject(lines),
             "text": format!("{}\n\n{} UTC\n", lines.join("\n"), Utc::now().format("%Y-%m-%d %H:%M")),
         });
@@ -204,16 +360,36 @@ async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
     let mut out = Vec::new();
     for row in db::list_probes(&state.pool).await? {
         let latest = db::latest_snapshot(&state.pool, row.id).await?;
+        let live = state.live.read().unwrap().get(&row.id).cloned();
         out.push(Observation {
             id: row.id,
             name: row.name,
             last_seen: row.last_seen,
             readings: latest
                 .and_then(|r| r.into_snapshot().ok())
-                .map_or_else(Vec::new, |s| readings(&s)),
+                .map_or_else(Vec::new, |s| readings(&s, live.as_ref())),
+            processes: live.map(|l| l.processes).unwrap_or_default(),
         });
     }
     Ok(out)
+}
+
+/// Sends one mail per group of recipients and keeps whatever could not be sent.
+async fn flush(mailer: &Mailer, http: &reqwest::Client, queue: &mut Vec<Event>) {
+    let mut failed = Vec::new();
+    while let Some(to) = queue.first().map(|e| e.to.clone()) {
+        let (group, rest): (Vec<_>, Vec<_>) = queue.drain(..).partition(|e| e.to == to);
+        *queue = rest;
+        let lines: Vec<String> = group.iter().map(|e| e.line.clone()).collect();
+        match mailer.send(http, &to, &lines).await {
+            Ok(()) => tracing::info!(events = lines.len(), "alarm mail queued"),
+            Err(e) => {
+                tracing::error!(error = %e, "could not send alarm mail, will retry");
+                failed.extend(group);
+            }
+        }
+    }
+    *queue = failed;
 }
 
 pub async fn run(state: Arc<AppState>, mailer: Mailer) {
@@ -224,7 +400,7 @@ pub async fn run(state: Arc<AppState>, mailer: Mailer) {
         .build()
         .expect("static client settings");
     let mut engine = Engine::new(Utc::now());
-    let mut queue: Vec<String> = Vec::new();
+    let mut queue: Vec<Event> = Vec::new();
     let mut interval = tokio::time::interval(Duration::from_secs(10));
     loop {
         interval.tick().await;
@@ -236,16 +412,7 @@ pub async fn run(state: Arc<AppState>, mailer: Mailer) {
             Err(e) => tracing::error!(error = %e, "alarm check failed"),
         }
         queue.drain(..queue.len().saturating_sub(MAX_QUEUED));
-        if queue.is_empty() {
-            continue;
-        }
-        match mailer.send(&http, &queue).await {
-            Ok(()) => {
-                tracing::info!(events = queue.len(), "alarm mail queued");
-                queue.clear();
-            }
-            Err(e) => tracing::error!(error = %e, "could not send alarm mail, will retry"),
-        }
+        flush(&mailer, &http, &mut queue).await;
     }
 }
 
@@ -264,7 +431,7 @@ mod tests {
             Self(Engine::new(at(started)), AlertSettings::default())
         }
         fn tick(&mut self, now: DateTime<Utc>, o: &[Observation]) -> Vec<String> {
-            self.0.tick(now, &self.1, o)
+            self.0.tick(now, &self.1, o).into_iter().map(|e| e.line).collect()
         }
     }
 
@@ -277,6 +444,7 @@ mod tests {
                 (Target::Cpu, "cpu".into(), cpu),
                 (Target::Mount("/".into()), "disk /".into(), disk),
             ],
+            processes: Vec::new(),
         }
     }
 
@@ -326,7 +494,7 @@ mod tests {
     fn each_server_and_disk_can_have_its_own_rule() {
         let id = Uuid::from_u128(1);
         let mut e = Harness::new(0);
-        e.1.set(Some(id), &Target::Cpu, Rule { enabled: false, limit: 90.0, after_secs: 0 });
+        e.1.set(Some(id), &Target::Cpu, Rule::off(90.0, 0));
         e.1.set(Some(id), &Target::Mount("/".into()), Rule::new(50.0, 0));
         assert_eq!(e.tick(at(0), &[obs(0, 99.0, 60.0)]), ["LARM tellus: disk / 60% (gräns 50%)"]);
         assert!(e.tick(at(10), &[obs(10, 99.0, 60.0)]).is_empty(), "cpu alarm is off");
@@ -337,6 +505,63 @@ mod tests {
         let mut e = Harness::new(0);
         e.1.defaults.offline.enabled = false;
         assert!(e.tick(at(1000), &[obs(0, 1.0, 1.0)]).is_empty());
+    }
+
+    #[test]
+    fn warns_then_escalates_and_steps_back_down() {
+        let mut e = Harness::new(0);
+        e.1.defaults.cpu = Rule { warn: Some(70.0), ..Rule::new(90.0, 0) };
+        assert_eq!(e.tick(at(0), &[obs(0, 75.0, 1.0)]), ["VARNING tellus: cpu 75% (gräns 70%)"]);
+        assert_eq!(e.tick(at(10), &[obs(10, 95.0, 1.0)]), ["LARM tellus: cpu 95% (gräns 90%)"]);
+        assert_eq!(e.tick(at(20), &[obs(20, 75.0, 1.0)]), ["VARNING tellus: cpu 75% (gräns 70%)"]);
+        assert_eq!(e.tick(at(30), &[obs(30, 10.0, 1.0)]), ["OK tellus: cpu 10%"]);
+    }
+
+    #[test]
+    fn reminds_while_active_and_can_skip_ok_mails() {
+        let mut e = Harness::new(0);
+        e.1.defaults.cpu.after_secs = 0;
+        e.1.mail.remind_after_secs = 600;
+        e.1.mail.send_ok = false;
+        assert_eq!(e.tick(at(0), &[obs(0, 95.0, 1.0)]).len(), 1);
+        assert!(e.tick(at(599), &[obs(599, 95.0, 1.0)]).is_empty());
+        assert_eq!(
+            e.tick(at(600), &[obs(600, 95.0, 1.0)]),
+            ["PÅMINNELSE LARM tellus: cpu 95% (gräns 90%)"]
+        );
+        assert!(e.tick(at(610), &[obs(610, 1.0, 1.0)]).is_empty());
+    }
+
+    #[test]
+    fn a_watched_process_that_stops_is_an_alarm() {
+        let id = Uuid::from_u128(1);
+        let mut e = Harness::new(0);
+        e.1.set(Some(id), &Target::Process("nginx".into()), Rule::new(0.0, 0));
+        e.1.set(Some(id), &Target::Process("systemd-resolved".into()), Rule::new(0.0, 0));
+        let with = |t, names: &[&str]| Observation {
+            processes: names.iter().map(|n| n.to_string()).collect(),
+            ..obs(t, 1.0, 1.0)
+        };
+        assert!(e.tick(at(0), &[with(0, &[])]).is_empty(), "unknown is not missing");
+        assert!(e.tick(at(1), &[with(1, &["nginx", "systemd-resolve"])]).is_empty());
+        assert_eq!(
+            e.tick(at(10), &[with(10, &["systemd-resolve"])]),
+            ["LARM tellus: processen nginx körs inte"]
+        );
+        assert_eq!(
+            e.tick(at(20), &[with(20, &["nginx", "systemd-resolve"])]),
+            ["OK tellus: processen nginx körs"]
+        );
+    }
+
+    #[test]
+    fn each_server_can_mail_someone_else() {
+        let mut e = Engine::new(at(0));
+        let mut s = AlertSettings::default();
+        s.defaults.cpu.after_secs = 0;
+        s.set_recipients(Some(Uuid::from_u128(1)), vec!["ops@example.com".into()]);
+        let events = e.tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
+        assert_eq!(events[0].to, ["ops@example.com"]);
     }
 
     #[tokio::test]
@@ -362,7 +587,7 @@ mod tests {
         };
         let mailer = mailer(env).unwrap().unwrap();
         assert_eq!(default_settings(env).unwrap(), AlertSettings::default());
-        mailer.send(&reqwest::Client::new(), &["LARM t: offline".into()]).await.unwrap();
+        mailer.send(&reqwest::Client::new(), &[], &["LARM t: offline".into()]).await.unwrap();
 
         let (auth, body) = rx.recv().await.unwrap();
         assert_eq!(auth, "Bearer key");

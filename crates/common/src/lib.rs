@@ -13,6 +13,9 @@ pub struct Snapshot {
     pub disks: Vec<DiskInfo>,
     pub network: Vec<NetworkInfo>,
     pub processes: Vec<ProcessInfo>,
+    /// Every process name, for the "is it running" alarms. Empty from older probes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub process_names: Vec<String>,
     pub load_average: LoadAverage,
 }
 
@@ -125,4 +128,4 @@ pub enum WsEvent {
 }
 
 pub mod alerts;
-pub use alerts::{AlertConfig, AlertSettings, Limits, Overrides, Rule, Target};
+pub use alerts::{AlertConfig, AlertSettings, Limits, MailSettings, Overrides, Rule, Target};

@@ -58,6 +58,7 @@ impl SnapshotRow {
             disks: serde_json::from_value::<Vec<DiskInfo>>(self.disks)?,
             network: serde_json::from_value::<Vec<NetworkInfo>>(self.network)?,
             processes: serde_json::from_value::<Vec<ProcessInfo>>(self.processes)?,
+            process_names: Vec::new(),
             load_average: LoadAverage {
                 one: self.load1,
                 five: self.load5,

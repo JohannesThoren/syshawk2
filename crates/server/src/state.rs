@@ -19,6 +19,8 @@ pub struct AppState {
     pub login_limiter: std::sync::Arc<LoginLimiter>,
     pub trusted_proxies: Vec<IpAddr>,
     /// Current alarm settings; the alarm task reads them on every check.
+    /// Latest network rate and process names per probe.
+    pub live: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<uuid::Uuid, crate::alerts::Live>>>,
     pub alert_settings: std::sync::Arc<std::sync::RwLock<AlertSettings>>,
     pub mail_enabled: bool,
 }
@@ -41,6 +43,7 @@ impl AppState {
             allowed_origin,
             login_limiter: Default::default(),
             trusted_proxies,
+            live: Default::default(),
             alert_settings: Default::default(),
             mail_enabled: false,
         }

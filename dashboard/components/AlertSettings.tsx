@@ -1,16 +1,28 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { AlertRule, AlertSettingsData, fetchAlerts, saveAlerts } from "@/lib/api";
-import { inherit, isOwn, ruleFor, setRule, Target } from "@/lib/alertRules";
+import { AlertKind, AlertRule, AlertSettingsData, fetchAlerts, saveAlerts } from "@/lib/api";
+import { inherit, isOwn, ruleFor, setRecipients, setRule, Target } from "@/lib/alertRules";
 import { ProbeSummary } from "@/lib/types";
 
-const KINDS: { target: Target; label: string }[] = [
-  { target: { kind: "cpu" }, label: "CPU" },
-  { target: { kind: "memory" }, label: "Memory" },
-  { target: { kind: "disk" }, label: "Disks" },
-  { target: { kind: "offline" }, label: "Offline" },
+const KINDS: { kind: AlertKind; label: string; unit: string; max: number }[] = [
+  { kind: "cpu", label: "CPU", unit: "%", max: 100 },
+  { kind: "memory", label: "Memory", unit: "%", max: 100 },
+  { kind: "swap", label: "Swap", unit: "%", max: 100 },
+  { kind: "load", label: "Load", unit: "%", max: 1000 },
+  { kind: "network", label: "Network", unit: "MB/s", max: 100000 },
+  { kind: "disk", label: "Disks", unit: "%", max: 100 },
+  { kind: "offline", label: "Offline", unit: "", max: 0 },
 ];
+
+interface Row {
+  target: Target;
+  label: string;
+  unit: string;
+  max: number;
+}
+
+const number = (v: number | undefined) => (v === undefined || Number.isNaN(v) ? "" : v);
 
 export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onClose: () => void }) {
   const [settings, setSettings] = useState<AlertSettingsData | null>(null);
@@ -18,6 +30,7 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
   const [mail, setMail] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [process, setProcess] = useState("");
 
   useEffect(() => {
     fetchAlerts()
@@ -50,54 +63,70 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
 
   const id = server || null;
   const mounts = probes.find((p) => p.id === id)?.latest?.disks.filter((d) => !d.is_removable) ?? [];
-  const rows = [
-    ...KINDS,
-    ...mounts.map((d) => ({ target: { mount: d.mount_point } as Target, label: d.mount_point })),
+  const watched = Object.keys((id && settings?.servers[id]?.processes) || {});
+  const rows: Row[] = [
+    ...KINDS.map((k) => ({ ...k, target: { kind: k.kind } as Target })),
+    ...mounts.map((d) => ({ target: { mount: d.mount_point } as Target, label: d.mount_point, unit: "%", max: 100 })),
+    ...watched.map((p) => ({ target: { process: p } as Target, label: p, unit: "", max: 0 })),
   ];
 
-  function row({ target, label }: { target: Target; label: string }) {
+  function addProcess() {
+    const name = process.trim();
+    if (!settings || !id || !name) return;
+    const target = { process: name };
+    setSettings(setRule(settings, id, target, ruleFor(settings, id, target)));
+    setProcess("");
+  }
+
+  function row({ target, label, unit, max }: Row) {
     if (!settings) return null;
     const rule = ruleFor(settings, id, target);
     const own = id ? isOwn(settings, id, target) : true;
     const offline = "kind" in target && target.kind === "offline";
+    const watch = "process" in target;
     const change = (part: Partial<AlertRule>) =>
       setSettings(setRule(settings, id, target, { ...rule, ...part }));
-    const number = (v: number) => (Number.isNaN(v) ? "" : v);
 
     return (
       <div
-        key={`${server}:${label}`}
+        key={`${server}:${watch ? "process " : ""}${label}`}
         className={`flex flex-wrap items-center gap-2 font-mono text-sm ${own ? "" : "text-muted"}`}
       >
-        <label className="flex min-w-28 flex-1 items-center gap-2 break-all">
+        <label className="flex w-full items-center gap-2 break-all">
           <input type="checkbox" checked={rule.enabled} onChange={(e) => change({ enabled: e.target.checked })} />
-          {label}
+          {watch ? `process ${label}` : label}
+          {unit && <span className="text-muted">({unit})</span>}
         </label>
-        {offline ? (
-          <span className="w-24" />
-        ) : (
-          <label className="flex items-center gap-1">
-            <input type="number" required min={1} max={100} className="input !w-20 text-right"
-              aria-label={`${label} limit in percent`} disabled={!rule.enabled}
+        {unit && (
+          <>
+            <input type="number" min={1} max={max} step="any" className="input !w-24 text-right"
+              placeholder="warn" aria-label={`${label} warning limit`} disabled={!rule.enabled}
+              value={number(rule.warn)}
+              onChange={(e) => change({ warn: e.target.value === "" ? undefined : e.target.valueAsNumber })} />
+            <input type="number" required min={1} max={max} step="any" className="input !w-24 text-right"
+              aria-label={`${label} critical limit`} disabled={!rule.enabled}
               value={number(rule.limit)} onChange={(e) => change({ limit: e.target.valueAsNumber })} />
-            %
-          </label>
+          </>
         )}
-        <label className="flex items-center gap-1">
+        <label className="ml-auto flex items-center gap-1">
           <input type="number" required min={offline ? 30 : 0} max={86400} className="input !w-24 text-right"
             aria-label={`${label} time in seconds`} disabled={!rule.enabled}
             value={number(rule.after_secs)} onChange={(e) => change({ after_secs: e.target.valueAsNumber })} />
           s
         </label>
         {id && (
-          <button type="button" className="btn" disabled={!own} title="Use the default again"
-            aria-label={`reset ${label}`} onClick={() => setSettings(inherit(settings, id, target))}>
-            ↺
+          <button type="button" className="btn" disabled={!own}
+            title={watch ? "Stop watching" : "Use the default again"}
+            aria-label={`${watch ? "remove" : "reset"} ${label}`}
+            onClick={() => setSettings(inherit(settings, id, target))}>
+            {watch ? "✕" : "↺"}
           </button>
         )}
       </div>
     );
   }
+
+  const recipients = (id ? settings?.servers[id]?.recipients : settings?.mail.recipients) ?? [];
 
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
@@ -125,10 +154,53 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
           ))}
         </select>
         <p className="font-mono text-xs text-muted">
-          Checked = alarm on. Percent is the limit, seconds is how long before mailing.
+          Each alarm has a warning limit (leave empty for none), a critical limit and how long
+          before mailing. Load is per core: 100% means every core is busy.
           {id ? " Grey rows follow the default; change one to give this server its own." : ""}
         </p>
         {rows.map(row)}
+        {id && (
+          <div className="flex gap-2">
+            <input className="input min-w-0 flex-1 font-mono" placeholder="process name, e.g. nginx"
+              aria-label="process to watch" maxLength={64} value={process}
+              onChange={(e) => setProcess(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                addProcess();
+              }} />
+            <button type="button" className="btn" onClick={addProcess}>Watch</button>
+          </div>
+        )}
+        {settings && (
+          <>
+            <h3 className="section-title">mail</h3>
+            <input key={server} className="input font-mono" aria-label="recipients"
+              placeholder={id ? "recipients (empty = default)" : "recipients (empty = ALERT_TO)"}
+              defaultValue={recipients.join(", ")}
+              onChange={(e) =>
+                setSettings(setRecipients(settings, id,
+                  e.target.value.split(",").map((a) => a.trim()).filter(Boolean)))
+              } />
+            {!id && (
+              <>
+                <label className="flex items-center gap-2 font-mono text-sm">
+                  <input type="checkbox" checked={settings.mail.send_ok}
+                    onChange={(e) => setSettings({ ...settings, mail: { ...settings.mail, send_ok: e.target.checked } })} />
+                  Mail when something recovers
+                </label>
+                <label className="flex items-center gap-2 font-mono text-sm">
+                  Remind every
+                  <input type="number" required min={0} max={10080} className="input !w-24 text-right"
+                    aria-label="reminder in minutes"
+                    value={number(settings.mail.remind_after_secs / 60)}
+                    onChange={(e) => setSettings({ ...settings, mail: { ...settings.mail, remind_after_secs: e.target.valueAsNumber * 60 } })} />
+                  min (0 = never)
+                </label>
+              </>
+            )}
+          </>
+        )}
         {error && <p role="alert" className="font-mono text-sm text-danger">✕ {error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>

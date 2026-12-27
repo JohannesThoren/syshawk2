@@ -97,18 +97,28 @@ export function timeAgo(iso: string | null): string {
 export interface AlertRule {
   enabled: boolean;
   limit: number;
+  warn?: number;
   after_secs: number;
 }
 
-export type AlertKind = "cpu" | "memory" | "disk" | "offline";
+export type AlertKind = "cpu" | "memory" | "disk" | "offline" | "swap" | "load" | "network";
 
 export interface AlertOverrides extends Partial<Record<AlertKind, AlertRule>> {
   mounts?: Record<string, AlertRule>;
+  processes?: Record<string, AlertRule>;
+  recipients?: string[];
+}
+
+export interface AlertMail {
+  recipients?: string[];
+  send_ok: boolean;
+  remind_after_secs: number;
 }
 
 export interface AlertSettingsData {
   defaults: Record<AlertKind, AlertRule>;
   servers: Record<string, AlertOverrides>;
+  mail: AlertMail;
 }
 
 export async function fetchAlerts(): Promise<{ settings: AlertSettingsData; mail_enabled: boolean }> {
@@ -124,6 +134,7 @@ export async function saveAlerts(settings: AlertSettingsData): Promise<void> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(settings),
   });
-  if (res.status === 400) throw new Error("A value is outside its allowed range.");
+  if (res.status === 400)
+    throw new Error("Not saved: check the ranges, that warnings are below critical, and the addresses.");
   if (!res.ok) throw new Error(`Couldn't save (${res.status}).`);
 }
