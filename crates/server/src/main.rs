@@ -65,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
 
     let env = |k: &str| std::env::var(k).ok();
     let mailer = alerts::mailer(env)?;
+    let webhook = alerts::webhook(env)?;
     let settings = match db::load_alert_settings(&pool).await? {
         Some(saved) => saved,
         None => alerts::default_settings(env)?,
@@ -83,11 +84,11 @@ async fn main() -> anyhow::Result<()> {
     info!(group = %required_group, "dashboard access restricted to this host group");
 
     tokio::spawn(offline_sweep::run(state.clone()));
-    match mailer {
-        Some(mailer) => {
-            tokio::spawn(alerts::run(state.clone(), mailer));
-        }
-        None => info!("ALERT_MAILER_URL is unset - mail alarms are off"),
+    if mailer.is_none() {
+        info!("ALERT_MAILER_URL is unset - mail alarms are off");
+    }
+    if mailer.is_some() || webhook.is_some() {
+        tokio::spawn(alerts::run(state.clone(), mailer, webhook));
     }
 
     // Routes with their own auth (probe bearer tokens, or the admin

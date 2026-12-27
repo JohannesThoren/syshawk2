@@ -1,7 +1,9 @@
-//! Mail alarms through lgjt mailer (https://github.com/JohannesThoren/lgjt-mailer).
+//! Alarms, mailed through lgjt mailer (https://github.com/JohannesThoren/lgjt-mailer)
+//! and/or posted to a webhook.
 
 use crate::{db, state::AppState};
 use chrono::{DateTime, Utc};
+use serde::Serialize;
 use shawk_common::{AlertSettings, Rule, Snapshot, Target, OFFLINE_THRESHOLD_SECS};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
@@ -53,11 +55,27 @@ pub struct Observation {
     pub processes: Vec<String>,
 }
 
-/// One line for one mail.
-#[derive(Debug, Clone, PartialEq)]
+/// One thing that happened: a line in a mail and an entry in the webhook.
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Event {
+    #[serde(skip)]
     pub to: Vec<String>,
+    /// False when recoveries are not mailed. The webhook always gets them,
+    /// or the receiver could never close its alarm.
+    #[serde(skip)]
+    pub mail: bool,
+    #[serde(rename = "message")]
     pub line: String,
+    pub server_id: Uuid,
+    pub server: String,
+    /// Stable per server: "cpu", "disk:/", "process:nginx", "offline" and so on.
+    pub alarm: String,
+    /// "critical", "warning" or "ok".
+    pub status: &'static str,
+    pub reminder: bool,
+    pub value: Option<f64>,
+    pub limit: Option<f64>,
+    pub time: DateTime<Utc>,
 }
 
 /// Has a value been above a limit (or back below it) for long enough?
@@ -82,6 +100,29 @@ impl Latch {
 const OK: u8 = 0;
 const WARNING: u8 = 1;
 const CRITICAL: u8 = 2;
+
+fn status(level: u8) -> &'static str {
+    match level {
+        CRITICAL => "critical",
+        WARNING => "warning",
+        _ => "ok",
+    }
+}
+
+fn alarm_key(target: &Target) -> String {
+    match target {
+        Target::Cpu => "cpu".into(),
+        Target::Memory => "memory".into(),
+        Target::Disk => "disk".into(),
+        Target::Offline => "offline".into(),
+        Target::Swap => "swap".into(),
+        Target::Load => "load".into(),
+        Target::NetworkDown => "network_down".into(),
+        Target::NetworkUp => "network_up".into(),
+        Target::Mount(m) => format!("disk:{m}"),
+        Target::Process(p) => format!("process:{p}"),
+    }
+}
 
 #[derive(Default)]
 struct Condition {
@@ -141,7 +182,21 @@ impl Engine {
             let state = self.probes.entry(o.id).or_default();
             let fresh = (now - last_seen).num_seconds() <= OFFLINE_THRESHOLD_SECS;
             let to = settings.recipients(Some(o.id));
-            let mut say = |line: String| events.push(Event { to: to.to_vec(), line });
+            let mut say = |target: &Target, level: u8, reminder, mail, numbers: (Option<f64>, Option<f64>), line: String| {
+                events.push(Event {
+                    to: to.to_vec(),
+                    mail,
+                    line,
+                    server_id: o.id,
+                    server: o.name.clone(),
+                    alarm: alarm_key(target),
+                    status: status(level),
+                    reminder,
+                    value: numbers.0,
+                    limit: numbers.1,
+                    time: now,
+                })
+            };
 
             let offline = settings.rule(Some(o.id), &Target::Offline);
             if !offline.enabled {
@@ -155,13 +210,14 @@ impl Engine {
                 } else {
                     state.offline.level
                 };
-                match state.offline.settle(level, now, remind_after) {
-                    Some(true) => say(format!("PÅMINNELSE {}: fortfarande offline", o.name)),
-                    Some(false) if level == CRITICAL => say(format!("LARM {}: offline", o.name)),
-                    Some(false) if settings.mail.send_ok => {
-                        say(format!("OK {}: online igen", o.name))
-                    }
-                    _ => {}
+                if let Some(remind) = state.offline.settle(level, now, remind_after) {
+                    let line = match level {
+                        _ if remind => format!("PÅMINNELSE {}: fortfarande offline", o.name),
+                        CRITICAL => format!("LARM {}: offline", o.name),
+                        _ => format!("OK {}: online igen", o.name),
+                    };
+                    let mail = level == CRITICAL || settings.mail.send_ok;
+                    say(&Target::Offline, level, remind, mail, (None, None), line);
                 }
             }
 
@@ -217,9 +273,12 @@ impl Engine {
                 };
                 let before = c.level;
                 let Some(remind) = c.settle(level, now, remind_after) else { continue };
-                if level < before && !settings.mail.send_ok {
-                    continue;
-                }
+                let mail = level >= before || settings.mail.send_ok;
+                let crossed = match level {
+                    CRITICAL if !process => Some(rule.limit),
+                    WARNING => rule.warn,
+                    _ => None,
+                };
                 let word = match level {
                     CRITICAL => "LARM",
                     WARNING => "VARNING",
@@ -231,11 +290,6 @@ impl Engine {
                     _ => {
                         let unit = target.unit();
                         let gap = if unit == "%" { "" } else { " " };
-                        let crossed = match level {
-                            CRITICAL => Some(rule.limit),
-                            WARNING => rule.warn,
-                            _ => None,
-                        };
                         let crossed = crossed
                             .map(|l| format!(" (gräns {l:.0}{gap}{unit})"))
                             .unwrap_or_default();
@@ -243,7 +297,9 @@ impl Engine {
                     }
                 };
                 let again = if remind { "PÅMINNELSE " } else { "" };
-                say(format!("{again}{word} {}: {what}", o.name));
+                let numbers = ((!process).then_some(*value), crossed);
+                let line = format!("{again}{word} {}: {what}", o.name);
+                say(target, level, remind, mail, numbers, line);
             }
         }
         events
@@ -320,6 +376,36 @@ impl Mailer {
     }
 }
 
+#[derive(Clone)]
+pub struct Webhook {
+    url: reqwest::Url,
+    token: Option<String>,
+}
+
+impl Webhook {
+    async fn send(&self, http: &reqwest::Client, events: &[Event]) -> anyhow::Result<()> {
+        let body = serde_json::json!({ "source": "syshawk", "events": events });
+        let mut req = http.post(self.url.clone()).json(&body);
+        if let Some(token) = &self.token {
+            req = req.bearer_auth(token);
+        }
+        // The address may hold a secret, so it stays out of the log.
+        let res = req.send().await.map_err(reqwest::Error::without_url)?;
+        if !res.status().is_success() {
+            anyhow::bail!("webhook answered {}", res.status());
+        }
+        Ok(())
+    }
+}
+
+/// Where to post. `None` means no webhook.
+pub fn webhook(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Webhook>> {
+    let Some(url) = setting(&env, "ALERT_WEBHOOK_URL") else { return Ok(None) };
+    let url: reqwest::Url = url.parse().map_err(|_| anyhow::anyhow!("ALERT_WEBHOOK_URL is not a URL"))?;
+    anyhow::ensure!(matches!(url.scheme(), "http" | "https"), "ALERT_WEBHOOK_URL must be http(s)");
+    Ok(Some(Webhook { url, token: setting(&env, "ALERT_WEBHOOK_TOKEN") }))
+}
+
 fn setting(env: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
     env(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
 }
@@ -377,7 +463,7 @@ async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
 }
 
 /// Sends one mail per group of recipients and keeps whatever could not be sent.
-async fn flush(mailer: &Mailer, http: &reqwest::Client, queue: &mut Vec<Event>) {
+async fn flush_mail(mailer: &Mailer, http: &reqwest::Client, queue: &mut Vec<Event>) {
     let mut failed = Vec::new();
     while let Some(to) = queue.first().map(|e| e.to.clone()) {
         let (group, rest): (Vec<_>, Vec<_>) = queue.drain(..).partition(|e| e.to == to);
@@ -394,27 +480,47 @@ async fn flush(mailer: &Mailer, http: &reqwest::Client, queue: &mut Vec<Event>) 
     *queue = failed;
 }
 
-pub async fn run(state: Arc<AppState>, mailer: Mailer) {
-    // No redirects: the API key only goes where it was configured to go.
+fn trim(queue: &mut Vec<Event>) {
+    queue.drain(..queue.len().saturating_sub(MAX_QUEUED));
+}
+
+pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<Webhook>) {
+    // No redirects: keys and alarms only go where they were configured to go.
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("static client settings");
     let mut engine = Engine::new(Utc::now());
-    let mut queue: Vec<Event> = Vec::new();
+    // One queue each, so a broken mailer does not hold back the webhook.
+    let (mut mails, mut posts) = (Vec::new(), Vec::new());
     let mut interval = tokio::time::interval(Duration::from_secs(10));
     loop {
         interval.tick().await;
         match observe(&state).await {
             Ok(obs) => {
                 let settings = state.alert_settings.read().unwrap().clone();
-                queue.extend(engine.tick(Utc::now(), &settings, &obs));
+                let events = engine.tick(Utc::now(), &settings, &obs);
+                if mailer.is_some() {
+                    mails.extend(events.iter().filter(|e| e.mail).cloned());
+                }
+                if webhook.is_some() {
+                    posts.extend(events);
+                }
             }
             Err(e) => tracing::error!(error = %e, "alarm check failed"),
         }
-        queue.drain(..queue.len().saturating_sub(MAX_QUEUED));
-        flush(&mailer, &http, &mut queue).await;
+        trim(&mut mails);
+        trim(&mut posts);
+        if let Some(mailer) = &mailer {
+            flush_mail(mailer, &http, &mut mails).await;
+        }
+        if let (Some(webhook), false) = (&webhook, posts.is_empty()) {
+            match webhook.send(&http, &posts).await {
+                Ok(()) => posts.clear(),
+                Err(e) => tracing::error!(error = %e, "could not post alarms, will retry"),
+            }
+        }
     }
 }
 
@@ -433,7 +539,7 @@ mod tests {
             Self(Engine::new(at(started)), AlertSettings::default())
         }
         fn tick(&mut self, now: DateTime<Utc>, o: &[Observation]) -> Vec<String> {
-            self.0.tick(now, &self.1, o).into_iter().map(|e| e.line).collect()
+            self.0.tick(now, &self.1, o).into_iter().filter(|e| e.mail).map(|e| e.line).collect()
         }
     }
 
@@ -590,6 +696,52 @@ mod tests {
         let first = Live::new(None, at(0), &snapshot);
         let second = Live::new(Some(&first), at(2), &snapshot);
         assert_eq!(second.bytes_per_sec, Some((10_000_000.0, 2_000_000.0)));
+    }
+
+    #[test]
+    fn recoveries_reach_the_webhook_even_when_not_mailed() {
+        let mut e = Engine::new(at(0));
+        let mut s = AlertSettings::default();
+        s.defaults.cpu.after_secs = 0;
+        s.mail.send_ok = false;
+        e.tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
+        let events = e.tick(at(10), &s, &[obs(10, 5.0, 1.0)]);
+        assert_eq!((events[0].status, events[0].mail), ("ok", false));
+    }
+
+    #[tokio::test]
+    async fn posts_alarms_to_the_webhook() {
+        use axum::{http::HeaderMap, routing::post, Json, Router};
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let app = Router::new().route(
+            "/hook",
+            post(move |h: HeaderMap, Json(body): Json<serde_json::Value>| async move {
+                tx.send((h["authorization"].to_str().unwrap().to_string(), body)).await.unwrap();
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/hook", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let env = |k: &str| match k {
+            "ALERT_WEBHOOK_URL" => Some(url.clone()),
+            "ALERT_WEBHOOK_TOKEN" => Some("hemlig".into()),
+            _ => None,
+        };
+        let mut s = AlertSettings::default();
+        s.defaults.cpu.after_secs = 0;
+        let events = Engine::new(at(0)).tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
+        webhook(env).unwrap().unwrap().send(&reqwest::Client::new(), &events).await.unwrap();
+
+        let (auth, body) = rx.recv().await.unwrap();
+        assert_eq!(auth, "Bearer hemlig");
+        let event = &body["events"][0];
+        assert_eq!(
+            (&event["server"], &event["alarm"], &event["status"], &event["limit"]),
+            (&"tellus".into(), &"cpu".into(), &"critical".into(), &90.0.into())
+        );
+        assert!(event.get("to").is_none(), "recipients stay here");
+        assert!(webhook(|_| None).unwrap().is_none());
     }
 
     #[tokio::test]

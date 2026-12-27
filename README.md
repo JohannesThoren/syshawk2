@@ -255,6 +255,23 @@ To try it, stop one probe: the mail should arrive after about two minutes.
 Active alarms are kept in memory, so after a server restart a problem that is
 still there is mailed again.
 
+### Webhook
+
+Set `ALERT_WEBHOOK_URL` (and optionally `ALERT_WEBHOOK_TOKEN`) to send the same
+alarms to another system, with or without mail:
+
+```json
+{"source": "syshawk", "events": [{
+  "server_id": "…", "server": "tellus", "alarm": "disk:/", "status": "critical",
+  "value": 93.2, "limit": 90.0, "reminder": false,
+  "time": "2026-12-27T16:00:00Z", "message": "LARM tellus: disk / 93% (gräns 90%)"}]}
+```
+
+`status` is `critical`, `warning` or `ok`; match on `server_id` + `alarm` to
+close an alarm. Recoveries are always posted. A failed post is retried (the last
+200 events are kept). If something recovers while the server is down, no `ok`
+is sent for it.
+
 ## Not yet built
 
 - Admin UI for registering probes (it's a raw curl call right now).
