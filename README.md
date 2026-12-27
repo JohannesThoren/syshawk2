@@ -211,6 +211,23 @@ and cookies stay first-party.
 Log in with any account on the server's host that's a member of the
 `syshawk` group.
 
+## Terminal dashboard
+
+`shawk-tui` shows the probes, usage, network graph and top processes in a
+terminal. It logs in with the same account as the web dashboard.
+
+```bash
+cargo install --locked --path crates/tui
+shawk-tui http://localhost:8088            # on the server itself
+shawk-tui https://syshawk.example.com      # through your HTTPS proxy
+```
+
+Plain HTTP is refused for other hosts because it would send your password in
+clear text. From another machine without HTTPS, use an SSH tunnel:
+`ssh -L 8088:localhost:8088 server`, then point it at `http://localhost:8088`.
+
+Keys: up/down or j/k select a probe, q quits.
+
 ## Not yet built
 
 - Alerting (thresholds, notifications) — the dashboard colors metrics by
