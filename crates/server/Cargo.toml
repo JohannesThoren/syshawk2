@@ -23,3 +23,8 @@ pam = "0.8"
 uzers = "0.12"
 axum-extra = { version = "0.9", features = ["cookie"] }
 time = "0.3"
+
+[dev-dependencies]
+futures-util = "0.3"
+tokio-tungstenite = "0.24"
+tower = { version = "0.5", features = ["util"] }

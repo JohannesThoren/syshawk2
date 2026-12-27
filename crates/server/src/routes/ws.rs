@@ -1,4 +1,4 @@
-use crate::{origin::origin_allowed, state::AppState};
+use crate::{origin::origin_allowed, session::SESSION_COOKIE, state::AppState};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
@@ -7,28 +7,38 @@ use axum::{
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
+use axum_extra::extract::CookieJar;
 use std::sync::Arc;
 
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
+    jar: CookieJar,
 ) -> impl IntoResponse {
     // CORS does not apply to websockets, so check the origin here.
     if !origin_allowed(&headers, &state.allowed_origin) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    ws.on_upgrade(move |socket| handle_socket(socket, state))
+    let token = jar
+        .get(SESSION_COOKIE)
+        .map(|c| c.value().to_string())
+        .unwrap_or_default();
+    ws.on_upgrade(move |socket| handle_socket(socket, state, token))
         .into_response()
 }
 
-async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
+async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, token: String) {
     let mut rx = state.events.subscribe();
     loop {
         tokio::select! {
             event = rx.recv() => {
                 match event {
                     Ok(ev) => {
+                        // Logout or expiry must also end an already open socket.
+                        if state.sessions.validate(&token).is_none() {
+                            break;
+                        }
                         let Ok(text) = serde_json::to_string(&ev) else { continue };
                         if socket.send(Message::Text(text)).await.is_err() {
                             break;
@@ -46,5 +56,47 @@ async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures_util::StreamExt;
+    use std::time::Duration;
+    use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message as ClientMessage};
+
+    #[tokio::test]
+    async fn socket_closes_once_the_session_is_revoked() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://x:x@localhost/x").unwrap();
+        let origin = "http://localhost:3030";
+        let state = Arc::new(AppState::new(
+            pool, String::new(), "g".into(), origin.parse().unwrap(), vec![],
+        ));
+        let token = state.sessions.create("a");
+        let app = axum::Router::new()
+            .route("/ws", axum::routing::get(ws_handler))
+            .with_state(state.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+        let mut req = format!("ws://{addr}/ws").into_client_request().unwrap();
+        req.headers_mut().insert("origin", origin.parse().unwrap());
+        req.headers_mut()
+            .insert("cookie", format!("{SESSION_COOKIE}={token}").parse().unwrap());
+        let (mut client, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        state.sessions.revoke(&token);
+        let _ = state.events.send(shawk_common::WsEvent::StatusChanged {
+            probe_id: uuid::Uuid::nil(),
+            status: shawk_common::ProbeStatus::Offline,
+        });
+        let next = tokio::time::timeout(Duration::from_secs(2), client.next()).await.unwrap();
+        assert!(
+            !matches!(next, Some(Ok(ClientMessage::Text(_)))),
+            "revoked session still received data"
+        );
     }
 }

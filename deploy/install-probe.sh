@@ -52,6 +52,13 @@ mkdir -p "$INSTALL_DIR"
 # install replaces the file, so this also works while the probe is running.
 install -m 755 target/release/shawk-probe "$INSTALL_DIR/shawk-probe"
 
+case "$SERVER_URL" in
+  https://*|http://localhost*|http://127.0.0.1*) ;;
+  *) echo "WARNING: $SERVER_URL is not HTTPS - the probe token is sent in clear text." >&2 ;;
+esac
+
+# The file holds the token: never let it exist world-readable.
+umask 077
 cat > "$INSTALL_DIR/probe.toml" <<CONF
 server_url = "$SERVER_URL"
 token = "$TOKEN"
