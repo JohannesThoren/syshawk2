@@ -6,7 +6,7 @@ import { fetchHistory, formatBytes, formatUptime, timeAgo } from "@/lib/api";
 import { StatusBadge } from "./StatusBadge";
 import { DiskList } from "./DiskList";
 import { severityColor } from "@/lib/severity";
-import { useGraphSizes } from "@/lib/useGraphSizes";
+import { useGraphSettings } from "@/lib/useGraphSettings";
 import { MetricCard } from "./MetricCard";
 import { ProcessTable } from "./ProcessTable";
 import { MetricDetailModal, MetricKind } from "./MetricDetailModal";
@@ -17,7 +17,7 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
   const [history, setHistory] = useState<Snapshot[]>([]);
   const [openMetric, setOpenMetric] = useState<MetricKind | null>(null);
   const [editingLayout, setEditingLayout] = useState(false);
-  const { sizes, setSize } = useGraphSizes();
+  const { graphs, syncNetwork, setGraph, setSyncNetwork } = useGraphSettings();
   const lastTimestamp = useRef<string | null>(null);
 
   useEffect(() => {
@@ -84,7 +84,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
 
   const rxHistory = history.map((s, i) => bytesPerSec(s, history[i - 1], "bytes_received_delta"));
   const txHistory = history.map((s, i) => bytesPerSec(s, history[i - 1], "bytes_transmitted_delta"));
-  const netPeak = Math.max(0, ...rxHistory, ...txHistory);
+  const totalRx = latest.network.reduce((sum, n) => sum + n.bytes_received_total, 0);
+  const totalTx = latest.network.reduce((sum, n) => sum + n.bytes_transmitted_total, 0);
 
   const cpuHistory = history.map((s) => s.cpu.global_usage_pct);
   const memHistory = history.map(
@@ -114,7 +115,13 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
       </div>
 
       <section className="space-y-3">
-        <div className="flex justify-end">
+        <div className="flex flex-wrap items-center justify-end gap-4">
+          {editingLayout && (
+            <label className="flex items-center gap-2 font-mono text-xs text-muted">
+              <input type="checkbox" checked={syncNetwork} onChange={(e) => setSyncNetwork(e.target.checked)} />
+              same scale for download and upload
+            </label>
+          )}
           <button onClick={() => setEditingLayout(!editingLayout)} aria-pressed={editingLayout} className="btn">
             {editingLayout ? "Done" : "Edit layout"}
           </button>
@@ -122,8 +129,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <MetricCard
           label="cpu"
-          size={sizes.cpu}
-          onResize={editingLayout ? (size) => setSize("cpu", size) : undefined}
+          setting={graphs.cpu}
+          onChange={editingLayout ? (change) => setGraph("cpu", change) : undefined}
           onClick={() => setOpenMetric("cpu")}
           pct={latest.cpu.global_usage_pct}
           value={`${latest.cpu.global_usage_pct.toFixed(1)}%`}
@@ -133,8 +140,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
         />
         <MetricCard
           label="memory"
-          size={sizes.memory}
-          onResize={editingLayout ? (size) => setSize("memory", size) : undefined}
+          setting={graphs.memory}
+          onChange={editingLayout ? (change) => setGraph("memory", change) : undefined}
           onClick={() => setOpenMetric("memory")}
           pct={memPct}
           value={`${memPct.toFixed(1)}%`}
@@ -144,8 +151,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
         />
         <MetricCard
           label="disk (/)"
-          size={sizes.disk}
-          onResize={editingLayout ? (size) => setSize("disk", size) : undefined}
+          setting={graphs.disk}
+          onChange={editingLayout ? (change) => setGraph("disk", change) : undefined}
           onClick={() => setOpenMetric("disk")}
           pct={diskPct}
           value={`${diskPct.toFixed(1)}%`}
@@ -155,8 +162,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
         />
         <MetricCard
           label="network"
-          size={sizes.network}
-          onResize={editingLayout ? (size) => setSize("network", size) : undefined}
+          setting={graphs.network}
+          onChange={editingLayout ? (change) => setGraph("network", change) : undefined}
           onClick={() => setOpenMetric("network")}
           value={
             <span className="flex flex-wrap gap-x-4">
@@ -164,7 +171,15 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
               <span className="text-accent">↑ {formatBytes(txHistory.at(-1) ?? 0)}/s</span>
             </span>
           }
-          sub={`peak ${formatBytes(netPeak)}/s · ${latest.network.length} interfaces`}
+          sub={`${latest.network.length} interfaces`}
+          mirror
+          sync={syncNetwork}
+          footer={
+            <div className="tabular mt-2 flex flex-wrap justify-between gap-x-4 font-mono text-xs text-muted">
+              <span>↓ top {formatBytes(Math.max(0, ...rxHistory))}/s · total {formatBytes(totalRx)}</span>
+              <span>↑ top {formatBytes(Math.max(0, ...txHistory))}/s · total {formatBytes(totalTx)}</span>
+            </div>
+          }
           series={[
             { data: rxHistory, color: "var(--lg-info)" },
             { data: txHistory, color: "var(--lg-accent)" },

@@ -1,5 +1,5 @@
 import { SEVERITY_BADGE, severity } from "@/lib/severity";
-import { GraphSize, SIZES } from "@/lib/useGraphSizes";
+import { GraphSetting, GraphSize, SIZES, TYPES, GraphType } from "@/lib/useGraphSettings";
 import { MetricChart, Series } from "./MetricChart";
 
 export function MetricCard({
@@ -9,8 +9,11 @@ export function MetricCard({
   series,
   max,
   pct,
-  size,
-  onResize,
+  setting,
+  onChange,
+  mirror,
+  sync,
+  footer,
   onClick,
 }: {
   label: string;
@@ -20,22 +23,34 @@ export function MetricCard({
   max?: number;
   /** Set for percentage metrics to show a status badge. */
   pct?: number;
-  size: GraphSize;
+  setting: GraphSetting;
   /** Set while the layout is being edited. */
-  onResize?: (size: GraphSize) => void;
+  onChange?: (change: Partial<GraphSetting>) => void;
+  mirror?: boolean;
+  sync?: boolean;
+  footer?: React.ReactNode;
   onClick: () => void;
 }) {
+  const size = setting.size;
   const badge = pct === undefined ? null : SEVERITY_BADGE[severity(pct)];
   return (
     <div className={`flex min-w-0 flex-col gap-2 ${SIZES[size].span}`}>
-      {onResize && (
-        <div className="flex gap-2" role="group" aria-label={`size of ${label}`}>
-          {(Object.keys(SIZES) as GraphSize[]).map((s) => (
-            <button key={s} onClick={() => onResize(s)} aria-pressed={s === size}
-              className={s === size ? "btn btn-primary" : "btn"}>
-              {s.toUpperCase()}
-            </button>
-          ))}
+      {onChange && (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex gap-2" role="group" aria-label={`size of ${label}`}>
+            {(Object.keys(SIZES) as GraphSize[]).map((s) => (
+              <button key={s} onClick={() => onChange({ size: s })} aria-pressed={s === size}
+                className={s === size ? "btn btn-primary" : "btn"}>
+                {s.toUpperCase()}
+              </button>
+            ))}
+          </div>
+          {!mirror && <select className="input !w-auto font-mono" aria-label={`graph type of ${label}`}
+            value={setting.type} onChange={(e) => onChange({ type: e.target.value as GraphType })}>
+            {TYPES.map((t) => (
+              <option key={t} value={t}>{t}</option>
+            ))}
+          </select>}
         </div>
       )}
       <button onClick={onClick}
@@ -49,8 +64,10 @@ export function MetricCard({
           {badge && <span className={badge.className}>{badge.text}</span>}
         </div>
         <div className="-mx-1 mt-2">
-          <MetricChart series={series} max={max} height={SIZES[size].height} />
+          <MetricChart series={series} max={max} height={SIZES[size].height}
+            type={setting.type} mirror={mirror} sync={sync} />
         </div>
+        {footer}
       </button>
     </div>
   );
