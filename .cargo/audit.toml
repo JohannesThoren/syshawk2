@@ -1,0 +1,6 @@
+# Present in Cargo.lock through sqlx's optional sqlite/mysql drivers, which
+# are not compiled into this project (check: cargo tree -i rsa).
+[advisories]
+# RUSTSEC-2025-0040: users 0.10 comes from pam 0.8 (no newer release). This
+# project only calls pam to authenticate and uses uzers for group checks.
+ignore = ["RUSTSEC-2026-0459", "RUSTSEC-2023-0071", "RUSTSEC-2025-0040"]

@@ -1,5 +1,5 @@
 use pam::Client;
-use users::os::unix::GroupExt;
+use uzers::os::unix::GroupExt;
 
 /// Verifies a username/password against the host's PAM stack (the same
 /// system accounts used to log into the machine over SSH/console).
@@ -17,7 +17,7 @@ pub fn verify_password(username: &str, password: &str) -> bool {
 /// True if `username` is a member of `group_name`, checking both the
 /// user's primary group and supplementary group membership.
 pub fn is_member_of(username: &str, group_name: &str) -> bool {
-    let Some(group) = users::get_group_by_name(group_name) else {
+    let Some(group) = uzers::get_group_by_name(group_name) else {
         tracing::warn!(group = group_name, "group does not exist on this host");
         return false;
     };
@@ -28,7 +28,7 @@ pub fn is_member_of(username: &str, group_name: &str) -> bool {
     {
         return true;
     }
-    let Some(user) = users::get_user_by_name(username) else {
+    let Some(user) = uzers::get_user_by_name(username) else {
         return false;
     };
     user.primary_group_id() == group.gid()

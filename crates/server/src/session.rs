@@ -31,7 +31,9 @@ impl SessionStore {
             username: username.to_string(),
             expires_at: Utc::now() + Duration::hours(SESSION_TTL_HOURS),
         };
-        self.sessions.write().unwrap().insert(token.clone(), session);
+        let mut sessions = self.sessions.write().unwrap();
+        sessions.retain(|_, s| s.expires_at >= Utc::now());
+        sessions.insert(token.clone(), session);
         token
     }
 
@@ -48,5 +50,20 @@ impl SessionStore {
 
     pub fn revoke(&self, token: &str) {
         self.sessions.write().unwrap().remove(token);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn expired_sessions_are_dropped_on_create() {
+        let store = SessionStore::new();
+        let old = store.create("a");
+        store.sessions.write().unwrap().get_mut(&old).unwrap().expires_at =
+            Utc::now() - Duration::hours(1);
+        store.create("b");
+        assert_eq!(store.sessions.read().unwrap().len(), 1);
     }
 }
