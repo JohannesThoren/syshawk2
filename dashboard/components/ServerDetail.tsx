@@ -6,6 +6,7 @@ import { fetchHistory, formatBytes, formatUptime, timeAgo } from "@/lib/api";
 import { StatusBadge } from "./StatusBadge";
 import { DiskList } from "./DiskList";
 import { severityColor } from "@/lib/severity";
+import { useGraphSizes } from "@/lib/useGraphSizes";
 import { MetricCard } from "./MetricCard";
 import { ProcessTable } from "./ProcessTable";
 import { MetricDetailModal, MetricKind } from "./MetricDetailModal";
@@ -15,6 +16,8 @@ const HISTORY_WINDOW = 120;
 export function ServerDetail({ probe }: { probe: ProbeSummary }) {
   const [history, setHistory] = useState<Snapshot[]>([]);
   const [openMetric, setOpenMetric] = useState<MetricKind | null>(null);
+  const [editingLayout, setEditingLayout] = useState(false);
+  const { sizes, setSize } = useGraphSizes();
   const lastTimestamp = useRef<string | null>(null);
 
   useEffect(() => {
@@ -67,20 +70,21 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
   // bytes/sec rate once divided by the actual elapsed time, since the
   // probe's report interval is configurable (and network jitter means
   // consecutive snapshots are never exactly evenly spaced).
-  function throughputBytesPerSec(curr: Snapshot, prev: Snapshot | undefined): number {
+  function bytesPerSec(
+    curr: Snapshot,
+    prev: Snapshot | undefined,
+    key: "bytes_received_delta" | "bytes_transmitted_delta"
+  ): number {
     if (!prev) return 0;
     const elapsedSec =
       (new Date(curr.timestamp).getTime() - new Date(prev.timestamp).getTime()) / 1000;
     if (elapsedSec <= 0) return 0;
-    const totalDelta = curr.network.reduce(
-      (sum, n) => sum + n.bytes_received_delta + n.bytes_transmitted_delta,
-      0
-    );
-    return totalDelta / elapsedSec;
+    return curr.network.reduce((sum, n) => sum + n[key], 0) / elapsedSec;
   }
 
-  const netHistory = history.map((s, i) => throughputBytesPerSec(s, history[i - 1]));
-  const netTotal = netHistory.at(-1) ?? 0;
+  const rxHistory = history.map((s, i) => bytesPerSec(s, history[i - 1], "bytes_received_delta"));
+  const txHistory = history.map((s, i) => bytesPerSec(s, history[i - 1], "bytes_transmitted_delta"));
+  const netPeak = Math.max(0, ...rxHistory, ...txHistory);
 
   const cpuHistory = history.map((s) => s.cpu.global_usage_pct);
   const memHistory = history.map(
@@ -109,46 +113,65 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <section className="space-y-3">
+        <div className="flex justify-end">
+          <button onClick={() => setEditingLayout(!editingLayout)} aria-pressed={editingLayout} className="btn">
+            {editingLayout ? "Done" : "Edit layout"}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <MetricCard
           label="cpu"
+          size={sizes.cpu}
+          onResize={editingLayout ? (size) => setSize("cpu", size) : undefined}
+          onClick={() => setOpenMetric("cpu")}
           pct={latest.cpu.global_usage_pct}
           value={`${latest.cpu.global_usage_pct.toFixed(1)}%`}
           sub={`load ${latest.load_average.one.toFixed(2)}`}
-          history={cpuHistory}
-          color={severityColor(latest.cpu.global_usage_pct)}
+          series={[{ data: cpuHistory, color: severityColor(latest.cpu.global_usage_pct) }]}
           max={100}
-          onClick={() => setOpenMetric("cpu")}
         />
         <MetricCard
           label="memory"
+          size={sizes.memory}
+          onResize={editingLayout ? (size) => setSize("memory", size) : undefined}
+          onClick={() => setOpenMetric("memory")}
           pct={memPct}
           value={`${memPct.toFixed(1)}%`}
           sub={formatBytes(latest.memory.used_bytes)}
-          history={memHistory}
-          color={severityColor(memPct)}
+          series={[{ data: memHistory, color: severityColor(memPct) }]}
           max={100}
-          onClick={() => setOpenMetric("memory")}
         />
         <MetricCard
           label="disk (/)"
+          size={sizes.disk}
+          onResize={editingLayout ? (size) => setSize("disk", size) : undefined}
+          onClick={() => setOpenMetric("disk")}
           pct={diskPct}
           value={`${diskPct.toFixed(1)}%`}
           sub={rootDisk ? formatBytes(rootDisk.available_bytes) + " free" : "—"}
-          history={diskHistory}
-          color={severityColor(diskPct)}
+          series={[{ data: diskHistory, color: severityColor(diskPct) }]}
           max={100}
-          onClick={() => setOpenMetric("disk")}
         />
         <MetricCard
           label="network"
-          value={formatBytes(netTotal) + "/s"}
-          sub={`${latest.network.length} interfaces`}
-          history={netHistory}
-          color="var(--lg-info)"
+          size={sizes.network}
+          onResize={editingLayout ? (size) => setSize("network", size) : undefined}
           onClick={() => setOpenMetric("network")}
+          value={
+            <span className="flex flex-wrap gap-x-4">
+              <span className="text-info">↓ {formatBytes(rxHistory.at(-1) ?? 0)}/s</span>
+              <span className="text-accent">↑ {formatBytes(txHistory.at(-1) ?? 0)}/s</span>
+            </span>
+          }
+          sub={`peak ${formatBytes(netPeak)}/s · ${latest.network.length} interfaces`}
+          series={[
+            { data: rxHistory, color: "var(--lg-info)" },
+            { data: txHistory, color: "var(--lg-accent)" },
+          ]}
         />
-      </div>
+        </div>
+      </section>
 
       {openMetric && (
         <MetricDetailModal
