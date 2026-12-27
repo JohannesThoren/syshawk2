@@ -44,6 +44,16 @@ services:
       - /etc/nsswitch.conf:/etc/nsswitch.conf:ro
     group_add:
       - shadow
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    # PAM writes a kernel audit record on login and fails without this.
+    cap_add:
+      - AUDIT_WRITE
+    security_opt:
+      - no-new-privileges:true
 
   dashboard:
     build:

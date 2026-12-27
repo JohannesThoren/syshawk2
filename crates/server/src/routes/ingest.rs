@@ -1,17 +1,25 @@
 use crate::{auth::hash_token, db, state::AppState};
 use axum::{
-    extract::State,
+    extract::{DefaultBodyLimit, State},
     http::{HeaderMap, StatusCode},
+    routing::{post, MethodRouter},
     Json,
 };
 use chrono::Utc;
 use shawk_common::{IngestRequest, IngestResponse, WsEvent};
 use std::sync::Arc;
 
-pub async fn ingest(
+/// Far above a real snapshot, far below what would fill the database quickly.
+const MAX_SNAPSHOT_BYTES: usize = 256 * 1024;
+
+pub fn route() -> MethodRouter<Arc<AppState>> {
+    post(ingest).layer(DefaultBodyLimit::max(MAX_SNAPSHOT_BYTES))
+}
+
+async fn ingest(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(req): Json<IngestRequest>,
+    Json(mut req): Json<IngestRequest>,
 ) -> Result<Json<IngestResponse>, StatusCode> {
     let token = bearer_token(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
     let token_hash = hash_token(&token);
@@ -22,6 +30,8 @@ pub async fn ingest(
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
     let now = Utc::now();
+    // The server's clock decides: a probe must not write into the past or future.
+    req.snapshot.timestamp = now;
     db::insert_snapshot(&state.pool, probe.id, &req.snapshot)
         .await
         .map_err(internal_error)?;
@@ -46,4 +56,31 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 fn internal_error(e: sqlx::Error) -> StatusCode {
     tracing::error!(error = %e, "database error");
     StatusCode::INTERNAL_SERVER_ERROR
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request, Router};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn oversized_snapshots_are_refused() {
+        let pool = sqlx::PgPool::connect_lazy("postgres://x:x@localhost/x").unwrap();
+        let state = Arc::new(AppState::new(
+            pool, String::new(), "g".into(), "http://localhost".parse().unwrap(), vec![],
+        ));
+        let app = Router::new().route("/api/ingest", route()).with_state(state);
+        let res = app
+            .oneshot(
+                Request::post("/api/ingest")
+                    .header("authorization", "Bearer x")
+                    .header("content-type", "application/json")
+                    .body(Body::from(vec![b' '; MAX_SNAPSHOT_BYTES + 1]))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
 }

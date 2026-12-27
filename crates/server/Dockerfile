@@ -10,6 +10,7 @@ COPY Cargo.toml Cargo.lock ./
 COPY crates/common ./crates/common
 COPY crates/probe ./crates/probe
 COPY crates/server ./crates/server
+COPY crates/tui ./crates/tui
 
 RUN cargo build --release -p shawk-server
 

@@ -1,0 +1,121 @@
+use anyhow::Context;
+use app::App;
+use client::Client;
+use ratatui::{
+    crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    DefaultTerminal,
+};
+use std::{
+    collections::HashSet,
+    io::Write,
+    time::{Duration, Instant},
+};
+
+mod app;
+mod client;
+mod ui;
+
+#[cfg(test)]
+mod fixtures {
+    use shawk_common::*;
+    use uuid::Uuid;
+
+    pub fn snap(secs: i64, rx: u64, tx: u64) -> Snapshot {
+        const G: u64 = 1024 * 1024 * 1024;
+        Snapshot {
+            hostname: "tellus".into(),
+            timestamp: chrono::DateTime::from_timestamp(1_800_000_000 + secs, 0).unwrap(),
+            uptime_secs: 1_234_567,
+            cpu: CpuInfo { global_usage_pct: 30.0, per_core_usage_pct: vec![], core_count: 4, brand: "N100".into() },
+            memory: MemoryInfo { total_bytes: 16 * G, used_bytes: 12 * G, swap_total_bytes: 0, swap_used_bytes: 0 },
+            disks: vec![DiskInfo { mount_point: "/".into(), name: "d".into(), total_bytes: 500 * G, available_bytes: 200 * G, file_system: "ext4".into(), is_removable: false }],
+            network: vec![NetworkInfo { interface_name: "eth0".into(), bytes_received_total: 9 * G, bytes_transmitted_total: 3 * G, bytes_received_delta: rx, bytes_transmitted_delta: tx }],
+            processes: vec![ProcessInfo { pid: 1, name: "postgres".into(), cpu_usage_pct: 3.0, memory_bytes: G, status: "Run".into() }],
+            load_average: LoadAverage { one: 0.8, five: 0.7, fifteen: 0.6 },
+        }
+    }
+
+    pub fn probe(name: &str, id: u128, latest: Option<Snapshot>) -> ProbeSummary {
+        ProbeSummary {
+            id: Uuid::from_u128(id),
+            name: name.into(),
+            hostname: None,
+            status: if latest.is_some() { ProbeStatus::Online } else { ProbeStatus::Pending },
+            last_seen: None,
+            latest,
+        }
+    }
+}
+
+const USAGE: &str = "usage: shawk-tui <server_url> [username] [--insecure]";
+const REFRESH: Duration = Duration::from_secs(2);
+
+#[tokio::main]
+async fn main() -> anyhow::Result<()> {
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let insecure = args.iter().any(|a| a == "--insecure");
+    args.retain(|a| a != "--insecure");
+    let url = args.first().filter(|a| !a.starts_with('-')).context(USAGE)?;
+    let url = client::check_url(url, insecure)?;
+    let username = match args.get(1) {
+        Some(u) => u.clone(),
+        None => {
+            print!("username: ");
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line.trim().to_string()
+        }
+    };
+    let password = rpassword::prompt_password("password: ")?;
+    let client = Client::login(url, &username, &password).await?;
+    drop(password);
+
+    let terminal = ratatui::init();
+    let result = run(terminal, &client).await;
+    ratatui::restore();
+    client.logout().await;
+    result
+}
+
+async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<()> {
+    let mut app = App::default();
+    let mut loaded = HashSet::new();
+    let mut next_refresh = Instant::now();
+    loop {
+        if Instant::now() >= next_refresh {
+            match client.probes().await {
+                Ok(probes) => {
+                    app.update(probes);
+                    app.error = None;
+                }
+                Err(e) => app.error = Some(e.to_string()),
+            }
+            next_refresh = Instant::now() + REFRESH;
+        }
+        // Stored history, fetched once per probe when it is first shown.
+        if let Some(id) = app.selected_probe().map(|p| p.id) {
+            if !loaded.contains(&id) {
+                if let Ok(older) = client.history(id).await {
+                    app.backfill(id, older);
+                    loaded.insert(id);
+                }
+            }
+        }
+        terminal.draw(|f| ui::draw(f, &app))?;
+
+        if event::poll(Duration::from_millis(200))? {
+            let Event::Key(key) = event::read()? else { continue };
+            if key.kind != KeyEventKind::Press {
+                continue;
+            }
+            match key.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                KeyCode::Up | KeyCode::Char('k') => app.select(-1),
+                KeyCode::Down | KeyCode::Char('j') => app.select(1),
+                _ => {}
+            }
+        }
+    }
+}

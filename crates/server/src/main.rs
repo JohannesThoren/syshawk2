@@ -76,7 +76,7 @@ async fn main() -> anyhow::Result<()> {
     // Routes with their own auth (probe bearer tokens, or the admin
     // shared secret) - never gated by the dashboard session cookie.
     let public = Router::new()
-        .route("/api/ingest", post(routes::ingest::ingest))
+        .route("/api/ingest", routes::ingest::route())
         .route("/api/probes", post(routes::probes::register))
         .route("/api/probes/:id", delete(routes::probes::remove))
         .route("/api/auth/login", post(routes::auth::login))
