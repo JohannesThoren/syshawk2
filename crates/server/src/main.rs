@@ -63,19 +63,29 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     info!("migrations applied");
 
-    let state = Arc::new(AppState::new(
+    let env = |k: &str| std::env::var(k).ok();
+    let mailer = alerts::mailer(env)?;
+    let limits = match db::load_alert_limits(&pool).await? {
+        Some(saved) => saved,
+        None => alerts::default_limits(env)?,
+    };
+
+    let mut state = AppState::new(
         pool,
         admin_token,
         required_group.clone(),
         allowed_origin.clone(),
         trusted_proxies,
-    ));
+    );
+    state.mail_enabled = mailer.is_some();
+    *state.alert_limits.write().unwrap() = limits;
+    let state = Arc::new(state);
     info!(group = %required_group, "dashboard access restricted to this host group");
 
     tokio::spawn(offline_sweep::run(state.clone()));
-    match alerts::config(|k| std::env::var(k).ok())? {
-        Some((mailer, rules)) => {
-            tokio::spawn(alerts::run(state.clone(), mailer, rules));
+    match mailer {
+        Some(mailer) => {
+            tokio::spawn(alerts::run(state.clone(), mailer));
         }
         None => info!("ALERT_MAILER_URL is unset - mail alarms are off"),
     }
@@ -93,6 +103,7 @@ async fn main() -> anyhow::Result<()> {
 
     // Routes a logged-in dashboard user can reach.
     let protected = Router::new()
+        .route("/api/alerts", routes::alerts::route())
         .route("/api/probes", get(routes::probes::list))
         .route("/api/probes/:id/history", get(routes::probes::history))
         .route("/api/ws", get(routes::ws::ws_handler))
@@ -105,7 +116,7 @@ async fn main() -> anyhow::Result<()> {
             CorsLayer::new()
                 .allow_origin(AllowOrigin::exact(allowed_origin))
                 .allow_credentials(true)
-                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
                 .allow_headers([axum::http::header::CONTENT_TYPE, axum::http::header::AUTHORIZATION]),
         )
         .layer(TraceLayer::new_for_http())

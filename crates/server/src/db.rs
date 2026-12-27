@@ -1,7 +1,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value as Json;
 use shawk_common::{
-    CpuInfo, DiskInfo, LoadAverage, MemoryInfo, NetworkInfo, ProcessInfo, Snapshot,
+    AlertLimits, CpuInfo, DiskInfo, LoadAverage, MemoryInfo, NetworkInfo, ProcessInfo, Snapshot,
 };
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -162,4 +162,32 @@ pub async fn history(
     .bind(since)
     .fetch_all(pool)
     .await
+}
+
+pub async fn load_alert_limits(pool: &PgPool) -> sqlx::Result<Option<AlertLimits>> {
+    let row: Option<(f64, f64, f64, i64, i64)> = sqlx::query_as(
+        "SELECT cpu_pct, mem_pct, disk_pct, after_secs, offline_secs FROM alert_limits",
+    )
+    .fetch_optional(pool)
+    .await?;
+    Ok(row.map(|(cpu_pct, mem_pct, disk_pct, after_secs, offline_secs)| AlertLimits {
+        cpu_pct, mem_pct, disk_pct, after_secs, offline_secs,
+    }))
+}
+
+pub async fn save_alert_limits(pool: &PgPool, l: &AlertLimits) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO alert_limits (cpu_pct, mem_pct, disk_pct, after_secs, offline_secs)
+         VALUES ($1, $2, $3, $4, $5)
+         ON CONFLICT (only_row) DO UPDATE SET cpu_pct = $1, mem_pct = $2,
+             disk_pct = $3, after_secs = $4, offline_secs = $5",
+    )
+    .bind(l.cpu_pct)
+    .bind(l.mem_pct)
+    .bind(l.disk_pct)
+    .bind(l.after_secs)
+    .bind(l.offline_secs)
+    .execute(pool)
+    .await?;
+    Ok(())
 }

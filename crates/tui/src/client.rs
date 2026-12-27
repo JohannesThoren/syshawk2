@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use reqwest::{header, StatusCode, Url};
-use shawk_common::{ProbeSummary, Snapshot};
+use shawk_common::{AlertConfig, AlertLimits, ProbeSummary, Snapshot};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -76,6 +76,25 @@ impl Client {
 
     pub async fn history(&self, id: Uuid) -> Result<Vec<Snapshot>> {
         self.get(&format!("/api/probes/{id}/history")).await
+    }
+
+    pub async fn alerts(&self) -> Result<AlertConfig> {
+        self.get("/api/alerts").await
+    }
+
+    pub async fn save_alerts(&self, limits: &AlertLimits) -> Result<()> {
+        let res = self
+            .http
+            .put(format!("{}/api/alerts", self.base))
+            .header(header::COOKIE, &self.cookie)
+            .json(limits)
+            .send()
+            .await?;
+        if res.status() == StatusCode::UNAUTHORIZED {
+            bail!("session expired, restart to log in again");
+        }
+        res.error_for_status()?;
+        Ok(())
     }
 
     pub async fn logout(&self) {

@@ -1,6 +1,7 @@
 use anyhow::Context;
 use app::App;
 use client::Client;
+use limits::{Editor, Outcome};
 use ratatui::{
     crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     DefaultTerminal,
@@ -13,6 +14,7 @@ use std::{
 
 mod app;
 mod client;
+mod limits;
 mod ui;
 
 #[cfg(test)]
@@ -82,6 +84,7 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
     let mut app = App::default();
     let mut loaded = HashSet::new();
     let mut next_refresh = Instant::now();
+    let mut editor: Option<Editor> = None;
     loop {
         if Instant::now() >= next_refresh {
             match client.probes().await {
@@ -102,16 +105,39 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                 }
             }
         }
-        terminal.draw(|f| ui::draw(f, &app))?;
+        terminal.draw(|f| {
+            ui::draw(f, &app);
+            if let Some(editor) = &editor {
+                editor.draw(f);
+            }
+        })?;
 
         if event::poll(Duration::from_millis(200))? {
             let Event::Key(key) = event::read()? else { continue };
             if key.kind != KeyEventKind::Press {
                 continue;
             }
+            if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+                return Ok(());
+            }
+            // While the popup is open it gets every key.
+            if let Some(open) = &mut editor {
+                match open.key(key.code) {
+                    Outcome::Editing => {}
+                    Outcome::Cancel => editor = None,
+                    Outcome::Save => match client.save_alerts(&open.config.limits).await {
+                        Ok(()) => editor = None,
+                        Err(e) => open.error = Some(e.to_string()),
+                    },
+                }
+                continue;
+            }
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => return Ok(()),
+                KeyCode::Char('g') => match client.alerts().await {
+                    Ok(config) => editor = Some(Editor::new(config)),
+                    Err(e) => app.error = Some(e.to_string()),
+                },
                 KeyCode::Up | KeyCode::Char('k') => app.select(-1),
                 KeyCode::Down | KeyCode::Char('j') => app.select(1),
                 _ => {}

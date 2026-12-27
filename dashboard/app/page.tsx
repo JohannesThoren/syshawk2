@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useProbes } from "@/lib/useProbes";
 import { useAuth } from "@/lib/useAuth";
 import { ServerList } from "@/components/ServerList";
 import { ServerDetail } from "@/components/ServerDetail";
 import { LoginScreen } from "@/components/LoginScreen";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { AlertSettings } from "@/components/AlertSettings";
 
 export default function Home() {
   const { me, loginError, loggingIn, login, logout } = useAuth();
@@ -36,6 +37,8 @@ function Dashboard({
 }) {
   const { probes, connected, error } = useProbes();
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [showAlerts, setShowAlerts] = useState(false);
+  const closeAlerts = useCallback(() => setShowAlerts(false), []);
 
   useEffect(() => {
     if (!selectedId && probes.length > 0) {
@@ -56,8 +59,10 @@ function Dashboard({
         </span>
         <span className="ml-auto hidden text-muted sm:inline">{username}</span>
         <span className="ml-auto sm:ml-0"><ThemeToggle /></span>
+        <button onClick={() => setShowAlerts(true)} className="btn">Alarms</button>
         <button onClick={onLogout} className="btn">Sign out</button>
       </header>
+      {showAlerts && <AlertSettings onClose={closeAlerts} />}
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className="max-h-56 shrink-0 overflow-y-auto border-b border-line md:max-h-none md:w-72 md:border-r md:border-b-0">

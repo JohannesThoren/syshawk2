@@ -2,23 +2,12 @@
 
 use crate::{db, state::AppState};
 use chrono::{DateTime, Utc};
-use shawk_common::{Snapshot, OFFLINE_THRESHOLD_SECS};
+use shawk_common::{AlertLimits, Snapshot, OFFLINE_THRESHOLD_SECS};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 /// Unsent lines kept while the mailer is unreachable.
 const MAX_QUEUED: usize = 200;
-
-#[derive(Clone)]
-pub struct Rules {
-    pub cpu_pct: f64,
-    pub mem_pct: f64,
-    pub disk_pct: f64,
-    /// How long a value must stay above (or below) its limit before mailing.
-    pub after_secs: i64,
-    /// Silence before a probe is reported offline.
-    pub offline_secs: i64,
-}
 
 /// What is known about one probe right now.
 pub struct Observation {
@@ -45,14 +34,14 @@ struct ProbeState {
 /// Turns observations into the lines worth mailing: one when something breaks,
 /// one when it recovers.
 pub struct Engine {
-    rules: Rules,
+    rules: AlertLimits,
     /// Silence before this is our own downtime, not the probe's.
     started: DateTime<Utc>,
     probes: HashMap<Uuid, ProbeState>,
 }
 
 impl Engine {
-    pub fn new(rules: Rules, started: DateTime<Utc>) -> Self {
+    pub fn new(rules: AlertLimits, started: DateTime<Utc>) -> Self {
         Self { rules, started, probes: HashMap::new() }
     }
 
@@ -101,7 +90,7 @@ impl Engine {
     }
 }
 
-fn readings(s: &Snapshot, rules: &Rules) -> Vec<(String, f64, f64)> {
+fn readings(s: &Snapshot, rules: &AlertLimits) -> Vec<(String, f64, f64)> {
     let pct = |used: u64, total: u64| if total == 0 { 0.0 } else { used as f64 / total as f64 * 100.0 };
     let mut out = vec![
         ("cpu".to_string(), s.cpu.global_usage_pct as f64, rules.cpu_pct),
@@ -154,35 +143,46 @@ impl Mailer {
     }
 }
 
-/// Reads the settings. `None` (with a log line) means alarms are off.
-pub fn config(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<(Mailer, Rules)>> {
-    let get = |k: &str| env(k).map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
-    let Some(url) = get("ALERT_MAILER_URL") else { return Ok(None) };
-    let key = get("ALERT_MAILER_KEY").ok_or_else(|| anyhow::anyhow!("ALERT_MAILER_KEY is required"))?;
-    let to: Vec<String> = get("ALERT_TO")
+fn setting(env: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
+    env(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
+/// Where to send. `None` means mail alarms are off.
+pub fn mailer(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Mailer>> {
+    let Some(url) = setting(&env, "ALERT_MAILER_URL") else { return Ok(None) };
+    let key = setting(&env, "ALERT_MAILER_KEY")
+        .ok_or_else(|| anyhow::anyhow!("ALERT_MAILER_KEY is required"))?;
+    let to: Vec<String> = setting(&env, "ALERT_TO")
         .unwrap_or_default()
         .split(',')
         .map(|a| a.trim().to_string())
         .filter(|a| !a.is_empty())
         .collect();
     anyhow::ensure!(!to.is_empty(), "ALERT_TO is required");
+    Ok(Some(Mailer { url, key, to, from: setting(&env, "ALERT_FROM") }))
+}
+
+/// Limits from the environment, used until someone saves others in a dashboard.
+pub fn default_limits(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<AlertLimits> {
     let number = |k: &str, default: f64| -> anyhow::Result<f64> {
-        match get(k) {
+        match setting(&env, k) {
             Some(v) => v.parse().map_err(|_| anyhow::anyhow!("{k} is not a number")),
             None => Ok(default),
         }
     };
-    let rules = Rules {
-        cpu_pct: number("ALERT_CPU_PCT", 90.0)?,
-        mem_pct: number("ALERT_MEM_PCT", 90.0)?,
-        disk_pct: number("ALERT_DISK_PCT", 90.0)?,
-        after_secs: number("ALERT_AFTER_SECS", 300.0)? as i64,
-        offline_secs: number("ALERT_OFFLINE_SECS", 120.0)? as i64,
+    let d = AlertLimits::default();
+    let limits = AlertLimits {
+        cpu_pct: number("ALERT_CPU_PCT", d.cpu_pct)?,
+        mem_pct: number("ALERT_MEM_PCT", d.mem_pct)?,
+        disk_pct: number("ALERT_DISK_PCT", d.disk_pct)?,
+        after_secs: number("ALERT_AFTER_SECS", d.after_secs as f64)? as i64,
+        offline_secs: number("ALERT_OFFLINE_SECS", d.offline_secs as f64)? as i64,
     };
-    Ok(Some((Mailer { url, key, to, from: get("ALERT_FROM") }, rules)))
+    anyhow::ensure!(limits.is_valid(), "an ALERT_ limit is outside its range");
+    Ok(limits)
 }
 
-async fn observe(state: &AppState, rules: &Rules) -> sqlx::Result<Vec<Observation>> {
+async fn observe(state: &AppState, rules: &AlertLimits) -> sqlx::Result<Vec<Observation>> {
     let mut out = Vec::new();
     for row in db::list_probes(&state.pool).await? {
         let latest = db::latest_snapshot(&state.pool, row.id).await?;
@@ -198,19 +198,20 @@ async fn observe(state: &AppState, rules: &Rules) -> sqlx::Result<Vec<Observatio
     Ok(out)
 }
 
-pub async fn run(state: Arc<AppState>, mailer: Mailer, rules: Rules) {
+pub async fn run(state: Arc<AppState>, mailer: Mailer) {
     // No redirects: the API key only goes where it was configured to go.
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("static client settings");
-    let mut engine = Engine::new(rules.clone(), Utc::now());
+    let mut engine = Engine::new(*state.alert_limits.read().unwrap(), Utc::now());
     let mut queue: Vec<String> = Vec::new();
     let mut interval = tokio::time::interval(Duration::from_secs(10));
     loop {
         interval.tick().await;
-        match observe(&state, &rules).await {
+        engine.rules = *state.alert_limits.read().unwrap();
+        match observe(&state, &engine.rules).await {
             Ok(obs) => queue.extend(engine.tick(Utc::now(), &obs)),
             Err(e) => tracing::error!(error = %e, "alarm check failed"),
         }
@@ -236,8 +237,8 @@ mod tests {
         DateTime::from_timestamp(1_800_000_000 + secs, 0).unwrap()
     }
 
-    fn rules() -> Rules {
-        Rules { cpu_pct: 90.0, mem_pct: 90.0, disk_pct: 90.0, after_secs: 300, offline_secs: 120 }
+    fn limits() -> AlertLimits {
+        AlertLimits { cpu_pct: 90.0, mem_pct: 90.0, disk_pct: 90.0, after_secs: 300, offline_secs: 120 }
     }
 
     fn obs(last_seen: i64, cpu: f64, disk: f64) -> Observation {
@@ -251,7 +252,7 @@ mod tests {
 
     #[test]
     fn a_short_spike_is_not_an_alarm() {
-        let mut e = Engine::new(rules(), at(0));
+        let mut e = Engine::new(limits(), at(0));
         assert!(e.tick(at(0), &[obs(0, 99.0, 10.0)]).is_empty());
         assert!(e.tick(at(200), &[obs(200, 10.0, 10.0)]).is_empty());
         assert!(e.tick(at(400), &[obs(400, 99.0, 10.0)]).is_empty());
@@ -259,7 +260,7 @@ mod tests {
 
     #[test]
     fn alarms_once_when_sustained_and_once_when_cleared() {
-        let mut e = Engine::new(rules(), at(0));
+        let mut e = Engine::new(limits(), at(0));
         e.tick(at(0), &[obs(0, 99.0, 10.0)]);
         let fired = e.tick(at(300), &[obs(300, 95.0, 10.0)]);
         assert_eq!(fired, ["LARM tellus: cpu 95% (gräns 90%)"]);
@@ -270,7 +271,7 @@ mod tests {
 
     #[test]
     fn offline_and_back_again() {
-        let mut e = Engine::new(rules(), at(0));
+        let mut e = Engine::new(limits(), at(0));
         assert!(e.tick(at(100), &[obs(0, 1.0, 1.0)]).is_empty());
         assert_eq!(e.tick(at(121), &[obs(0, 1.0, 1.0)]), ["LARM tellus: offline"]);
         assert!(e.tick(at(200), &[obs(0, 1.0, 1.0)]).is_empty());
@@ -279,14 +280,14 @@ mod tests {
 
     #[test]
     fn a_server_restart_does_not_report_every_probe_offline() {
-        let mut e = Engine::new(rules(), at(10_000));
+        let mut e = Engine::new(limits(), at(10_000));
         assert!(e.tick(at(10_005), &[obs(0, 1.0, 1.0)]).is_empty());
         assert_eq!(e.tick(at(10_121), &[obs(0, 1.0, 1.0)]), ["LARM tellus: offline"]);
     }
 
     #[test]
     fn old_readings_from_an_offline_probe_raise_nothing_else() {
-        let mut e = Engine::new(rules(), at(0));
+        let mut e = Engine::new(limits(), at(0));
         e.tick(at(0), &[obs(0, 99.0, 99.0)]);
         assert_eq!(e.tick(at(600), &[obs(0, 99.0, 99.0)]), ["LARM tellus: offline"]);
     }
@@ -312,8 +313,8 @@ mod tests {
             "ALERT_TO" => Some("a@example.com, b@example.com".into()),
             _ => None,
         };
-        let (mailer, rules) = config(env).unwrap().unwrap();
-        assert_eq!((rules.after_secs, rules.offline_secs), (300, 120));
+        let mailer = mailer(env).unwrap().unwrap();
+        assert_eq!(default_limits(env).unwrap(), AlertLimits::default());
         mailer.send(&reqwest::Client::new(), &["LARM t: offline".into()]).await.unwrap();
 
         let (auth, body) = rx.recv().await.unwrap();

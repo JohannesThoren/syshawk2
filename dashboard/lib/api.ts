@@ -93,3 +93,28 @@ export function timeAgo(iso: string | null): string {
   if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
   return `${Math.floor(diff / 3600)}h ago`;
 }
+
+export interface AlertLimits {
+  cpu_pct: number;
+  mem_pct: number;
+  disk_pct: number;
+  after_secs: number;
+  offline_secs: number;
+}
+
+export async function fetchAlerts(): Promise<{ limits: AlertLimits; mail_enabled: boolean }> {
+  const res = await fetch(`${API_URL}/api/alerts`, { cache: "no-store", credentials: "include" });
+  if (!res.ok) throw new Error(`Couldn't load the limits (${res.status}).`);
+  return res.json();
+}
+
+export async function saveAlerts(limits: AlertLimits): Promise<void> {
+  const res = await fetch(`${API_URL}/api/alerts`, {
+    method: "PUT",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(limits),
+  });
+  if (res.status === 400) throw new Error("A value is outside its allowed range.");
+  if (!res.ok) throw new Error(`Couldn't save (${res.status}).`);
+}
