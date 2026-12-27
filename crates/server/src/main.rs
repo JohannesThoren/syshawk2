@@ -90,6 +90,13 @@ async fn main() -> anyhow::Result<()> {
     );
     state.mail_configured = mailer.is_some();
     state.webhook_configured = webhook.is_some();
+    state.channels = (mailer.clone(), webhook.clone());
+    if let Some(zone) = env("TIMEZONE").filter(|z| !z.trim().is_empty()) {
+        state.timezone = zone
+            .trim()
+            .parse()
+            .map_err(|_| anyhow::anyhow!("TIMEZONE is not a zone name like Europe/Stockholm"))?;
+    }
     *state.alert_settings.write().unwrap() = settings;
     let state = Arc::new(state);
     if users::list(&state.pool).await?.is_empty() {
@@ -123,6 +130,7 @@ async fn main() -> anyhow::Result<()> {
     let protected = Router::new()
         .route("/api/alerts", routes::alerts::route())
         .route("/api/alerts/history", get(routes::alerts::history))
+        .route("/api/alerts/test", post(routes::alerts::test))
         .route("/api/probes", get(routes::probes::list))
         .route("/api/dashboard/probes", post(routes::probes::register_from_dashboard))
         .route(

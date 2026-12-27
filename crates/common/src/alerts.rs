@@ -178,12 +178,46 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
 ];
 
 const MAX_TEXT_LEN: usize = 200;
+const MAX_WINDOWS: usize = 50;
+
+/// A weekly recurring time when nothing is judged or said.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Window {
+    /// `None` covers every server and the checks.
+    pub server: Option<Uuid>,
+    /// 1 is Monday, 7 is Sunday.
+    pub days: Vec<u8>,
+    /// Minutes after local midnight.
+    pub start: u16,
+    pub minutes: u16,
+}
+
+impl Window {
+    fn is_valid(&self) -> bool {
+        !self.days.is_empty()
+            && self.days.len() <= 7
+            && self.days.iter().all(|d| (1..=7).contains(d))
+            && self.start < 1440
+            && (1..=1440).contains(&self.minutes)
+    }
+
+    /// `day` is 1 to 7, `minute` is counted from midnight.
+    fn covers(&self, day: u8, minute: u16) -> bool {
+        let end = self.start + self.minutes;
+        let yesterday = if day == 1 { 7 } else { day - 1 };
+        (self.days.contains(&day) && minute >= self.start && minute < end)
+            // Started the day before and runs past midnight.
+            || (self.days.contains(&yesterday) && minute + 1440 < end)
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AlertSettings {
     /// Own wording, by key in `TEXTS`. Missing keys use the built-in one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub texts: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub maintenance: Vec<Window>,
     pub defaults: Limits,
     #[serde(default)]
     pub servers: BTreeMap<Uuid, Overrides>,
@@ -206,6 +240,13 @@ impl Default for WebhookSettings {
 }
 
 impl AlertSettings {
+    /// Is `server` (`None` for the checks) in a maintenance window?
+    pub fn in_maintenance(&self, server: Option<Uuid>, day: u8, minute: u16) -> bool {
+        self.maintenance
+            .iter()
+            .any(|w| (w.server.is_none() || w.server == server) && w.covers(day, minute))
+    }
+
     pub fn text(&self, key: &str) -> &str {
         match self.texts.get(key) {
             Some(own) => own,
@@ -392,7 +433,10 @@ impl AlertSettings {
                 && text.len() <= MAX_TEXT_LEN
                 && !text.chars().any(char::is_control)
         });
-        texts && limits(Target::Cpu, &d.cpu)
+        texts
+            && self.maintenance.len() <= MAX_WINDOWS
+            && self.maintenance.iter().all(Window::is_valid)
+            && limits(Target::Cpu, &d.cpu)
             && limits(Target::Memory, &d.memory)
             && limits(Target::Disk, &d.disk)
             && limits(Target::Swap, &d.swap)
@@ -444,11 +488,32 @@ pub struct AlertConfig {
     /// False when the server has no mailer configured.
     pub mail_configured: bool,
     pub webhook_configured: bool,
+    /// The zone maintenance windows are written in.
+    #[serde(default)]
+    pub timezone: String,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maintenance_windows_repeat_weekly_and_cross_midnight() {
+        let id = Uuid::from_u128(1);
+        let mut s = AlertSettings::default();
+        // Sunday 23:00, two hours.
+        s.maintenance.push(Window { server: Some(id), days: vec![7], start: 23 * 60, minutes: 120 });
+        assert!(s.is_valid());
+        assert!(s.in_maintenance(Some(id), 7, 23 * 60));
+        assert!(s.in_maintenance(Some(id), 1, 59));
+        assert!(!s.in_maintenance(Some(id), 1, 60));
+        assert!(!s.in_maintenance(Some(id), 7, 59));
+        assert!(!s.in_maintenance(None, 7, 23 * 60));
+        s.maintenance[0].server = None;
+        assert!(s.in_maintenance(None, 7, 23 * 60));
+        s.maintenance[0].days = vec![0];
+        assert!(!s.is_valid());
+    }
 
     #[test]
     fn texts_can_be_changed_and_put_back() {

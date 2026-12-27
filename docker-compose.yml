@@ -29,6 +29,7 @@ services:
       DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:?set DASHBOARD_ORIGIN in .env}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       RUST_LOG: info
+      TIMEZONE: ${TIMEZONE:-Europe/Stockholm}
       ALERT_MAILER_URL: ${ALERT_MAILER_URL:-}
       ALERT_MAILER_KEY: ${ALERT_MAILER_KEY:-}
       ALERT_TO: ${ALERT_TO:-}
@@ -70,6 +71,26 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+
+  # A dump of the database at start and then every night, in ./backups.
+  backup:
+    image: timescale/timescaledb:latest-pg16
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      PGHOST: db
+      PGUSER: shawk
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      PGDATABASE: shawk
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-2}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backups:/backups
+      - ./deploy/backup.sh:/backup.sh:ro
+      - ./deploy/restore-db.sh:/restore-db.sh:ro
+    entrypoint: ["sh", "/backup.sh"]
 
 volumes:
   shawk-db:

@@ -15,6 +15,7 @@ use std::{
 };
 
 mod app;
+mod checks;
 mod client;
 mod limits;
 mod log;
@@ -94,6 +95,7 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
     let mut editor: Option<Editor> = None;
     // The history popup: entries and how far it is scrolled.
     let mut history: Option<(Vec<shawk_common::AlarmEvent>, usize)> = None;
+    let mut checks: Option<(checks::Checks, Instant)> = None;
     // What `app.trend` holds, and when it was fetched.
     let mut fetched: Option<(Uuid, Range, Instant)> = None;
     loop {
@@ -131,6 +133,16 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                 fetched = Some((id, range, Instant::now()));
             }
         }
+        // The open checks popup follows the server.
+        if let Some((open, fetched_at)) = &mut checks {
+            if fetched_at.elapsed() >= REFRESH {
+                match client.checks().await {
+                    Ok(items) => open.set(items),
+                    Err(e) => open.error = Some(e.to_string()),
+                }
+                *fetched_at = Instant::now();
+            }
+        }
         terminal.draw(|f| {
             ui::draw(f, &app);
             if let Some(editor) = &editor {
@@ -138,6 +150,9 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
             }
             if let Some((events, scroll)) = &history {
                 log::draw(f, events, *scroll);
+            }
+            if let Some((open, _)) = &checks {
+                open.draw(f);
             }
         })?;
 
@@ -154,6 +169,17 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                 match open.key(key.code) {
                     Outcome::Editing => {}
                     Outcome::Cancel => editor = None,
+                    Outcome::Test => {
+                        open.error = Some(match client.test_alerts().await {
+                            Ok(sent) if sent.is_empty() => "no mail or webhook is set up".into(),
+                            Ok(sent) => sent
+                                .iter()
+                                .map(|t| format!("{}: {}", t.channel, t.error.as_deref().unwrap_or("sent")))
+                                .collect::<Vec<_>>()
+                                .join(" · "),
+                            Err(e) => e.to_string(),
+                        })
+                    }
                     Outcome::Save => match client.save_alerts(&open.config.settings).await {
                         Ok(()) => editor = None,
                         Err(e) => open.error = Some(e.to_string()),
@@ -169,6 +195,24 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                     }
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('l') => history = None,
                     _ => {}
+                }
+                continue;
+            }
+            if let Some((open, fetched_at)) = &mut checks {
+                let done = match open.key(key.code) {
+                    checks::Outcome::Stay => continue,
+                    checks::Outcome::Close => {
+                        checks = None;
+                        continue;
+                    }
+                    checks::Outcome::Add { name, kind, target } => {
+                        client.add_check(&name, kind, &target).await
+                    }
+                    checks::Outcome::Remove(id) => client.remove_check(id).await,
+                };
+                match done {
+                    Ok(()) => *fetched_at = Instant::now() - REFRESH,
+                    Err(e) => open.error = Some(e.to_string()),
                 }
                 continue;
             }
@@ -191,6 +235,14 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                         }
                     }
                 }
+                KeyCode::Char('c') => match client.checks().await {
+                    Ok(items) => {
+                        let mut open = checks::Checks::default();
+                        open.set(items);
+                        checks = Some((open, Instant::now()));
+                    }
+                    Err(e) => app.error = Some(e.to_string()),
+                },
                 KeyCode::Char('l') => match client.alarm_history().await {
                     Ok(events) => history = Some((events, 0)),
                     Err(e) => app.error = Some(e.to_string()),

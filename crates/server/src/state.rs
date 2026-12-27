@@ -24,6 +24,9 @@ pub struct AppState {
     pub check_results: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<uuid::Uuid, crate::checks::CheckResult>>>,
     pub mail_configured: bool,
     pub webhook_configured: bool,
+    /// The configured channels, for the test button.
+    pub channels: (Option<crate::alerts::Mailer>, Option<crate::alerts::Webhook>),
+    pub timezone: chrono_tz::Tz,
 }
 
 impl AppState {
@@ -47,6 +50,8 @@ impl AppState {
             check_results: Default::default(),
             mail_configured: false,
             webhook_configured: false,
+            channels: (None, None),
+            timezone: chrono_tz::UTC,
         }
     }
 }

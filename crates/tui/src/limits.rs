@@ -2,13 +2,13 @@
 
 use ratatui::{
     crossterm::event::KeyCode,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::Line,
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Clear, Paragraph, Wrap},
     Frame,
 };
-use shawk_common::{alerts::{is_process_name, TEXTS}, AlertConfig, ProbeSummary, Rule, Target};
+use shawk_common::{alerts::{is_process_name, Window, TEXTS}, AlertConfig, ProbeSummary, Rule, Target};
 use uuid::Uuid;
 
 /// A server that can be given its own rules.
@@ -33,6 +33,8 @@ impl From<&ProbeSummary> for Server {
 pub enum Outcome {
     Editing,
     Save,
+    /// Send a test message.
+    Test,
     Cancel,
 }
 
@@ -47,6 +49,8 @@ enum Row {
     WebhookOn,
     /// One message text, by index in `TEXTS`.
     Text(usize),
+    /// A maintenance window, by index in the settings.
+    Window(usize),
 }
 
 /// What is being typed.
@@ -55,6 +59,7 @@ enum Field {
     Process,
     Recipients,
     Text(usize),
+    Window,
 }
 
 pub struct Editor {
@@ -104,6 +109,9 @@ impl Editor {
             rows.extend([Row::SendOk, Row::Remind, Row::MailOn, Row::WebhookOn]);
             rows.extend((0..TEXTS.len()).map(Row::Text));
         }
+        let id = self.id();
+        let windows = self.config.settings.maintenance.iter().enumerate();
+        rows.extend(windows.filter(|(_, w)| w.server == id).map(|(i, _)| Row::Window(i)));
         rows
     }
 
@@ -137,6 +145,14 @@ impl Editor {
             },
             KeyCode::Char('a') if self.server().is_some() => {
                 self.typing = Some((Field::Process, String::new()))
+            }
+            KeyCode::Char('s') => return Outcome::Test,
+            KeyCode::Char('w') => self.typing = Some((Field::Window, String::new())),
+            KeyCode::Char('r') if matches!(self.selected(), Row::Window(_)) => {
+                if let Row::Window(i) = self.selected() {
+                    self.config.settings.maintenance.remove(i);
+                    self.row = self.row.min(self.rows().len() - 1);
+                }
             }
             KeyCode::Char('e') if matches!(self.selected(), Row::Text(_)) => {
                 if let Row::Text(i) = self.selected() {
@@ -196,6 +212,15 @@ impl Editor {
                         self.config.settings.set(id, &target, rule);
                     }
                     Field::Process => {}
+                    Field::Window => match parse_window(&text, self.id()) {
+                        Some(w) => {
+                            self.config.settings.maintenance.push(w);
+                            self.error = None;
+                            // Show what was added.
+                            self.row = self.rows().len() - 1;
+                        }
+                        None => self.error = Some("write e.g. sun 03:00 60, or mon-fri 22:00 120".into()),
+                    },
                     Field::Text(i) => self.config.settings.set_text(TEXTS[i].0, &text),
                 }
             }
@@ -305,6 +330,11 @@ impl Editor {
                     let mark = if changed { "*" } else { " " };
                     (format!("{mark}{label}: {}", settings.text(key)), changed)
                 }
+                Row::Window(i) => {
+                    let w = &settings.maintenance[*i];
+                    let zone = &self.config.timezone;
+                    (format!(" quiet {} {zone}", window_text(w)), true)
+                }
                 Row::MailOn | Row::WebhookOn => {
                     let (on, name, set_up) = if row == Row::MailOn {
                         (settings.mail.enabled, "send mail", self.config.mail_configured)
@@ -321,14 +351,16 @@ impl Editor {
             }
             lines.push(Line::from(text).style(style));
         }
-        lines.push(Line::default());
+        // Below the rows and always in view: messages, typing and help.
+        let mut footer = vec![Line::default()];
         if let Some(e) = &self.error {
-            lines.push(Line::from(format!(" {e}")));
+            footer.push(Line::from(format!(" {e}")));
         }
         let typed = self.typing.as_ref().map(|(field, text)| {
             let what = match field {
                 Field::Process => "watch name, service:x or docker:x",
                 Field::Recipients => "recipients",
+                Field::Window => "days, start, minutes",
                 Field::Text(i) => TEXTS[*i].1,
             };
             // Long texts show their end, where the typing happens.
@@ -347,27 +379,76 @@ impl Editor {
             &[
                 " tab server · ↑/↓ row · space on/off",
                 " ←/→ critical · [ ] warning · -/+ time",
-                " a add process · e edit · r default",
+                " a watch · w window · e edit · r reset · s test",
                 " enter save · esc cancel",
             ]
         };
-        lines.extend(typed.map(Line::from));
-        lines.extend(help.iter().map(|h| Line::from(*h).style(dim)));
+        footer.extend(typed.map(Line::from));
+        footer.extend(help.iter().map(|h| Line::from(*h).style(dim)));
 
         let area = f.area();
-        let (width, height) = (52.min(area.width), (lines.len() as u16 + 2).min(area.height));
+        let width = 52.min(area.width);
+        // Word wrapping can need a row more than this; long messages get it.
+        let inner = usize::from(width.saturating_sub(2)).max(1);
+        let footer_height: usize = footer
+            .iter()
+            .map(|l| l.width().div_ceil(inner).max(1) + usize::from(l.width() > inner))
+            .sum();
+        let footer_height = footer_height as u16;
+        let footer = Paragraph::new(footer).wrap(Wrap { trim: false });
+        let height = (lines.len() as u16 + footer_height + 2).min(area.height);
         let popup = Rect::new((area.width - width) / 2, (area.height - height) / 2, width, height)
             .intersection(area);
-        // Keep the selected row (or the text being typed) visible in a short terminal.
-        let inner = height.saturating_sub(2);
-        let focus = if typing { lines.len() as u16 } else { self.row as u16 + 3 };
-        let scroll = focus.saturating_sub(inner);
+        let block = Block::bordered().title("alarms");
+        let [top, bottom] = Layout::vertical([Constraint::Min(0), Constraint::Length(footer_height)])
+            .areas(block.inner(popup));
+        // Keep the selected row visible in a short terminal.
+        let scroll = (self.row as u16 + 3).saturating_sub(top.height);
         f.render_widget(Clear, popup);
-        f.render_widget(
-            Paragraph::new(lines).scroll((scroll, 0)).block(Block::bordered().title("alarms")),
-            popup,
-        );
+        f.render_widget(block, popup);
+        f.render_widget(Paragraph::new(lines).scroll((scroll, 0)), top);
+        f.render_widget(footer, bottom);
     }
+}
+
+const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+
+fn window_text(w: &Window) -> String {
+    let days = match w.days.as_slice() {
+        [1, 2, 3, 4, 5, 6, 7] => "daily".to_string(),
+        days => days.iter().filter_map(|d| DAYS.get(usize::from(*d).checked_sub(1)?).copied()).collect::<Vec<_>>().join(","),
+    };
+    format!("{days} {:02}:{:02} {} min", w.start / 60, w.start % 60, w.minutes)
+}
+
+/// "sun 03:00 60", "mon-fri 22:00 120", "sat,sun 0:00 480" or "daily 04:00 15".
+fn parse_window(text: &str, server: Option<Uuid>) -> Option<Window> {
+    let [days, start, minutes] = text.split_whitespace().collect::<Vec<_>>()[..] else { return None };
+    let day = |name: &str| DAYS.iter().position(|d| *d == name).map(|i| i as u8 + 1);
+    let mut chosen = Vec::new();
+    for part in days.to_lowercase().split(',') {
+        match part.split_once('-') {
+            _ if part == "daily" => chosen.extend(1..=7),
+            Some((from, to)) => {
+                let (from, to) = (day(from)?, day(to)?);
+                // "fri-mon" goes over the weekend.
+                let length = (to + 7 - from) % 7;
+                chosen.extend((0..=length).map(|n| (from - 1 + n) % 7 + 1));
+            }
+            None => chosen.push(day(part)?),
+        }
+    }
+    chosen.sort_unstable();
+    chosen.dedup();
+    let (hour, minute) = start.split_once(':')?;
+    let (hour, minute): (u16, u16) = (hour.parse().ok()?, minute.parse().ok()?);
+    let minutes: u16 = minutes.parse().ok()?;
+    (hour < 24 && minute < 60 && (1..=1440).contains(&minutes)).then(|| Window {
+        server,
+        days: chosen,
+        start: hour * 60 + minute,
+        minutes,
+    })
 }
 
 #[cfg(test)]
@@ -379,7 +460,7 @@ mod tests {
     const ID: Uuid = Uuid::from_u128(1);
 
     fn editor() -> Editor {
-        let config = AlertConfig { settings: AlertSettings::default(), mail_configured: true, webhook_configured: false };
+        let config = AlertConfig { settings: AlertSettings::default(), mail_configured: true, webhook_configured: false, timezone: "UTC".into() };
         Editor::new(config, vec![Server { id: ID, name: "tellus".into(), mounts: vec!["/mnt".into()] }])
     }
 
@@ -443,6 +524,34 @@ mod tests {
         e.key(KeyCode::Char(' '));
         let s = &e.config.settings;
         assert!(!s.mail.enabled && !s.webhook.enabled);
+    }
+
+    #[test]
+    fn adds_and_removes_a_maintenance_window() {
+        let mut e = editor();
+        e.key(KeyCode::Tab);
+        e.key(KeyCode::Char('w'));
+        for c in "fri-mon 3:05 90".chars() {
+            e.key(KeyCode::Char(c));
+        }
+        e.key(KeyCode::Enter);
+        let w = e.config.settings.maintenance[0].clone();
+        assert_eq!((w.server, w.days.clone(), w.start, w.minutes), (Some(ID), vec![1, 5, 6, 7], 185, 90));
+        assert_eq!(window_text(&w), "mon,fri,sat,sun 03:05 90 min");
+        assert!(parse_window("xyz 03:00 60", None).is_none() && parse_window("sun 24:00 60", None).is_none());
+        e.row = e.rows().len() - 1;
+        e.key(KeyCode::Char('r'));
+        assert!(e.config.settings.maintenance.is_empty());
+    }
+
+    #[test]
+    fn messages_stay_visible_in_a_small_terminal() {
+        let mut e = editor();
+        e.error = Some("mail: sent · webhook: webhook answered 500".into());
+        let mut terminal = Terminal::new(TestBackend::new(72, 22)).unwrap();
+        terminal.draw(|f| e.draw(f)).unwrap();
+        let screen: String = terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect();
+        assert!(screen.contains("answered 500") && screen.contains("enter save"));
     }
 
     #[test]

@@ -2,7 +2,7 @@
 //! and/or posted to a webhook.
 
 use crate::{db, state::AppState};
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::Serialize;
 use shawk_common::{AlertSettings, Rule, ServiceInfo, Snapshot, Target, OFFLINE_THRESHOLD_SECS};
 use std::{collections::HashMap, sync::Arc, time::Duration};
@@ -616,10 +616,70 @@ async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
                 .map_or_else(Vec::new, |s| readings(&s, live.as_ref())),
             processes: live.as_ref().map(|l| l.processes.clone()).unwrap_or_default(),
             services: live.map(|l| l.services).unwrap_or_default(),
-            silenced: silences.contains_key(&row.id),
+            silenced: silences.contains_key(&row.id) || in_maintenance(state, Some(row.id)),
         });
     }
     Ok(out)
+}
+
+fn in_maintenance(state: &AppState, server: Option<Uuid>) -> bool {
+    let now = Utc::now().with_timezone(&state.timezone);
+    let day = now.weekday().number_from_monday() as u8;
+    let minute = (now.hour() * 60 + now.minute()) as u16;
+    state.alert_settings.read().unwrap().in_maintenance(server, day, minute)
+}
+
+/// What a test message did on one channel.
+#[derive(Serialize)]
+pub struct Tested {
+    pub channel: &'static str,
+    /// `None` means it was accepted.
+    pub error: Option<String>,
+}
+
+/// Sends a test message on every channel that is set up, even a switched off
+/// one. The webhook gets status "ok", so no receiver opens an alarm for it.
+pub async fn test(
+    mailer: Option<&Mailer>,
+    webhook: Option<&Webhook>,
+    settings: &AlertSettings,
+) -> Vec<Tested> {
+    let http = http_client();
+    let line = "Test message from syshawk".to_string();
+    let mut out = Vec::new();
+    if let Some(mailer) = mailer {
+        let to = settings.recipients(None);
+        let lines = [line.clone()];
+        let sent = mailer.send(&http, to, subject(settings, &lines), &lines).await;
+        out.push(Tested { channel: "mail", error: sent.err().map(|e| e.to_string()) });
+    }
+    if let Some(webhook) = webhook {
+        let event = Event {
+            to: Vec::new(),
+            mail: false,
+            line,
+            server_id: Uuid::nil(),
+            server: "syshawk".into(),
+            alarm: "test".into(),
+            status: status(OK),
+            reminder: false,
+            value: None,
+            limit: None,
+            time: Utc::now(),
+        };
+        let sent = webhook.send(&http, &[event]).await;
+        out.push(Tested { channel: "webhook", error: sent.err().map(|e| e.to_string()) });
+    }
+    out
+}
+
+// No redirects: keys and alarms only go where they were configured to go.
+fn http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .expect("static client settings")
 }
 
 /// Sends one mail per group of recipients and keeps whatever could not be sent.
@@ -674,12 +734,7 @@ fn trim(queue: &mut Vec<Event>) {
 }
 
 pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<Webhook>) {
-    // No redirects: keys and alarms only go where they were configured to go.
-    let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .expect("static client settings");
+    let http = http_client();
     let mut engine = Engine::new(Utc::now());
     // One queue each, so a broken mailer does not hold back the webhook.
     let (mut mails, mut posts) = (Vec::new(), Vec::new());
@@ -699,7 +754,9 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
             Ok((obs, checks)) => {
                 let settings = state.alert_settings.read().unwrap().clone();
                 let mut events = engine.tick(Utc::now(), &settings, &obs);
-                events.extend(engine.tick_checks(Utc::now(), &settings, &checks));
+                if !in_maintenance(&state, None) {
+                    events.extend(engine.tick_checks(Utc::now(), &settings, &checks));
+                }
                 for event in events.iter().filter(|e| !e.reminder) {
                     if let Err(e) = db::record_alarm(&state.pool, event).await {
                         tracing::error!(error = %e, "could not record an alarm");

@@ -34,6 +34,7 @@ async fn read(State(state): State<Arc<AppState>>) -> Json<View> {
             settings,
             mail_configured: state.mail_configured,
             webhook_configured: state.webhook_configured,
+            timezone: state.timezone.name().to_string(),
         },
         message_texts: shawk_common::alerts::TEXTS
             .iter()
@@ -56,6 +57,12 @@ async fn write(
     *state.alert_settings.write().unwrap() = settings;
     tracing::info!("alarm settings changed");
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn test(State(state): State<Arc<AppState>>) -> Json<Vec<crate::alerts::Tested>> {
+    let settings = state.alert_settings.read().unwrap().clone();
+    let (mailer, webhook) = &state.channels;
+    Json(crate::alerts::test(mailer.as_ref(), webhook.as_ref(), &settings).await)
 }
 
 pub async fn history(

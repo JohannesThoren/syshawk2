@@ -21,6 +21,27 @@ fn session_cookie(set_cookie: &str) -> Option<String> {
     pair.starts_with("shawk_session=").then(|| pair.to_string())
 }
 
+#[derive(Debug, serde::Deserialize)]
+pub struct CheckResult {
+    pub ok: bool,
+    pub detail: String,
+    pub cert_days: Option<i64>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CheckView {
+    pub id: Uuid,
+    pub name: String,
+    pub target: String,
+    pub result: Option<CheckResult>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Tested {
+    pub channel: String,
+    pub error: Option<String>,
+}
+
 pub struct Client {
     http: reqwest::Client,
     base: String,
@@ -97,6 +118,32 @@ impl Client {
             .await?;
         anyhow::ensure!(res.status().is_success(), "could not silence: {}", res.status());
         Ok(())
+    }
+
+    pub async fn checks(&self) -> Result<Vec<CheckView>> {
+        self.get("/api/checks").await
+    }
+
+    pub async fn add_check(&self, name: &str, kind: &str, target: &str) -> Result<()> {
+        let body = serde_json::json!({ "name": name, "kind": kind, "target": target });
+        let req = self.http.post(format!("{}/api/checks", self.base)).json(&body);
+        let res = req.header(header::COOKIE, &self.cookie).send().await?;
+        anyhow::ensure!(res.status().is_success(), "not added: {}", res.status());
+        Ok(())
+    }
+
+    pub async fn remove_check(&self, id: Uuid) -> Result<()> {
+        let req = self.http.delete(format!("{}/api/checks/{id}", self.base));
+        let res = req.header(header::COOKIE, &self.cookie).send().await?;
+        anyhow::ensure!(res.status().is_success(), "not removed: {}", res.status());
+        Ok(())
+    }
+
+    pub async fn test_alerts(&self) -> Result<Vec<Tested>> {
+        let req = self.http.post(format!("{}/api/alerts/test", self.base));
+        // Both channels have 10 s of their own on the server.
+        let req = req.header(header::COOKIE, &self.cookie).timeout(Duration::from_secs(30));
+        Ok(req.send().await?.error_for_status()?.json().await?)
     }
 
     pub async fn alerts(&self) -> Result<AlertConfig> {

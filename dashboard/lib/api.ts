@@ -134,6 +134,27 @@ export interface AlertSettingsData {
   mail: AlertMail;
   webhook: { enabled: boolean };
   texts?: Record<string, string>;
+  maintenance?: MaintenanceWindow[];
+}
+
+export interface MaintenanceWindow {
+  server: string | null;
+  /** 1 is Monday. */
+  days: number[];
+  /** Minutes after midnight. */
+  start: number;
+  minutes: number;
+}
+
+export interface Tested {
+  channel: "mail" | "webhook";
+  error: string | null;
+}
+
+export async function testAlerts(): Promise<Tested[]> {
+  const res = await fetch(`${API_URL}/api/alerts/test`, { method: "POST", credentials: "include" });
+  if (!res.ok) throw new Error(`Couldn't send the test (${res.status}).`);
+  return res.json();
 }
 
 export interface MessageText {
@@ -147,6 +168,7 @@ export async function fetchAlerts(): Promise<{
   mail_configured: boolean;
   webhook_configured: boolean;
   message_texts: MessageText[];
+  timezone: string;
 }> {
   const res = await fetch(`${API_URL}/api/alerts`, { cache: "no-store", credentials: "include" });
   if (!res.ok) throw new Error(`Couldn't load the alarm settings (${res.status}).`);

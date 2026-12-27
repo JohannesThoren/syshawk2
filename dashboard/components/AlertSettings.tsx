@@ -1,7 +1,8 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { AlertKind, AlertRule, AlertSettingsData, fetchAlerts, saveAlerts , MessageText } from "@/lib/api";
+import { AlertKind, AlertRule, AlertSettingsData, fetchAlerts, saveAlerts, MessageText, testAlerts } from "@/lib/api";
+import { Maintenance } from "@/components/Maintenance";
 import { inherit, isOwn, ruleFor, setRecipients, setRule, Target } from "@/lib/alertRules";
 import { ProbeSummary } from "@/lib/types";
 
@@ -35,12 +36,31 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
   const [process, setProcess] = useState("");
   const [texts, setTexts] = useState<MessageText[]>([]);
 
+  const [timezone, setTimezone] = useState("");
+  const [tested, setTested] = useState<string | null>(null);
+  const [testing, setTesting] = useState(false);
+
+  async function sendTest() {
+    setTesting(true);
+    setTested(null);
+    try {
+      const sent = await testAlerts();
+      setTested(sent.length
+        ? sent.map((t) => `${t.channel}: ${t.error ?? "sent"}`).join(" · ")
+        : "No mail or webhook is set up.");
+    } catch (err) {
+      setTested((err as Error).message);
+    }
+    setTesting(false);
+  }
+
   useEffect(() => {
     fetchAlerts()
       .then((c) => {
         setSettings(c.settings);
         setConfigured({ mail: c.mail_configured, webhook: c.webhook_configured });
         setTexts(c.message_texts);
+        setTimezone(c.timezone);
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -158,6 +178,11 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
               )}
             </label>
           ))}
+        <button type="button" className="btn self-start" disabled={testing} onClick={sendTest}
+          title="Uses the saved recipients and texts">
+          {testing ? "Sending…" : "Send test"}
+        </button>
+        {tested && <p role="status" className="break-all font-mono text-xs text-muted">{tested}</p>}
         <select className="input font-mono" aria-label="server" value={server} onChange={(e) => setServer(e.target.value)}>
           <option value="">All servers (default)</option>
           {probes.map((p) => (
@@ -214,6 +239,10 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
               </>
             )}
           </>
+        )}
+        {settings && (
+          <Maintenance key={server} server={id} timezone={timezone} windows={settings.maintenance ?? []}
+            onChange={(maintenance) => setSettings({ ...settings, maintenance })} />
         )}
         {settings && !id && (
           <details>

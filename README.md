@@ -71,6 +71,37 @@ sudo usermod -aG docker shawk && sudo systemctl restart shawk-probe
 Access to Docker is as powerful as root on that host, so add it only where you
 want container alarms.
 
+## Maintenance windows
+
+Weekly times when nothing is judged or said, for one server or for everything
+(checks included). Set them in the web dashboard under **Alarms**, or in the
+terminal dashboard with `g`, then `w` (`sun 03:00 60`, `mon-fri 22:00 120`;
+`r` removes the selected one). Times are in `TIMEZONE`, which the compose file
+sets to `Europe/Stockholm`. This is separate from the one-off silence button.
+
+## Testing the channels
+
+**Send test** under **Alarms** (`s` in the terminal dashboard) sends a test
+message by mail and webhook and shows what each one answered. The webhook gets
+`"status": "ok"` and `"alarm": "test"`.
+
+## Backups
+
+The `backup` service writes a dump to `./backups` when it starts and then every
+night (`BACKUP_HOUR_UTC`), and keeps them `BACKUP_KEEP_DAYS` days. Take one by
+hand with `docker compose exec backup sh /backup.sh once`.
+
+To restore:
+
+```sh
+docker compose stop server
+docker compose run --rm --entrypoint sh backup /restore-db.sh /backups/<file>.dump
+docker compose start server
+```
+
+The files are on the same disk as the database: copy them to another machine as
+well. They hold password hashes and probe token hashes.
+
 ## Message texts
 
 All alarm messages can be reworded: in the web dashboard under **Alarms** → all
