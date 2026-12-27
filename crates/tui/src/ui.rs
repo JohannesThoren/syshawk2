@@ -10,7 +10,7 @@ use ratatui::{
     },
     Frame,
 };
-use shawk_common::{ProbeStatus, Snapshot};
+use shawk_common::{ProbeStatus, Range, Snapshot, TrendValues};
 
 const DOWN: Color = Color::Cyan;
 const UP: Color = Color::Green;
@@ -35,7 +35,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let [side, main] = Layout::horizontal([Constraint::Length(24), Constraint::Min(0)]).areas(body);
     probe_list(f, side, app);
     detail(f, main, app);
-    let hint = Line::from(" ↑/↓ or j/k select · g alarms · q quit");
+    let hint = Line::from(" ↑/↓ select · t history · g alarms · q quit");
     let line = match &app.error {
         Some(e) => Line::styled(format!(" {e} · q quit"), Style::new().fg(Color::Red)),
         None => hint.style(Style::new().add_modifier(Modifier::DIM)),
@@ -63,6 +63,9 @@ fn probe_list(f: &mut Frame, area: Rect, app: &App) {
 }
 
 fn detail(f: &mut Frame, area: Rect, app: &App) {
+    if let Some(range) = app.range {
+        return trends(f, area, app, range);
+    }
     let history = app.history();
     let Some(s) = history.last() else {
         let text = if app.probes.is_empty() { "no probes registered" } else { "no data from this probe yet" };
@@ -125,6 +128,86 @@ fn usage(f: &mut Frame, area: Rect, s: &Snapshot) {
             .label(format!("{value:.1}%"));
         f.render_widget(gauge, area);
     }
+}
+
+/// The 24 h, 7 d and 30 d views.
+fn trends(f: &mut Frame, area: Rect, app: &App, range: Range) {
+    let name = app.selected_probe().map_or("", |p| p.name.as_str());
+    let [head, cpu, mem, disk, network] = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Ratio(1, 5),
+        Constraint::Ratio(1, 5),
+        Constraint::Ratio(1, 5),
+        Constraint::Min(6),
+    ])
+    .areas(area);
+    let empty = app.trend.iter().all(|p| p.values.cpu.is_none());
+    let note = if empty { " · no history yet" } else { "" };
+    f.render_widget(Line::from(format!(" {name} · last {}{note}", range.label())), head);
+
+    let series = |pick: fn(&TrendValues) -> Option<f64>| -> Vec<f64> {
+        app.trend.iter().map(|p| pick(&p.values).unwrap_or(0.0)).collect()
+    };
+    let top = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
+    for (area, title, peaks, color) in [
+        (cpu, "cpu", series(|v| v.cpu_max), Color::Green),
+        (mem, "mem", series(|v| v.mem_max), Color::Yellow),
+        (disk, "disk", series(|v| v.disk), Color::Magenta),
+    ] {
+        let block = Block::bordered().title(format!("{title} · top {:.0}%", top(&peaks)));
+        filled(f, area, block, 0.0, 100.0, vec![(peaks, 1.0, color)]);
+    }
+    let (rx, tx) = (series(|v| v.rx_max), series(|v| v.tx_max));
+    let peak = top(&rx).max(top(&tx)).max(1.0);
+    let block = Block::bordered().title(Line::from(vec![
+        Span::raw("network "),
+        Span::styled(format!("↓ top {}/s ", bytes(top(&rx))), Style::new().fg(DOWN)),
+        Span::styled(format!("↑ top {}/s", bytes(top(&tx))), Style::new().fg(UP)),
+    ]));
+    filled(f, network, block, -peak, peak, vec![(rx, 1.0, DOWN), (tx, -1.0, UP)]);
+}
+
+/// Fills the whole width with the series, keeping the highest value per column
+/// so that spikes survive a narrow terminal.
+fn filled(
+    f: &mut Frame,
+    area: Rect,
+    block: Block,
+    low: f64,
+    high: f64,
+    series: Vec<(Vec<f64>, f64, Color)>,
+) {
+    let width = block.inner(area).width as usize;
+    let canvas = Canvas::default()
+        .block(block)
+        .marker(Marker::HalfBlock)
+        .x_bounds([0.0, width.saturating_sub(1).max(1) as f64])
+        .y_bounds([low, high])
+        .paint(move |ctx| {
+            for (values, sign, color) in &series {
+                for (col, v) in columns(values, width).into_iter().enumerate() {
+                    if v > 0.0 {
+                        let x = col as f64;
+                        ctx.draw(&Stroke { x1: x, y1: 0.0, x2: x, y2: sign * v, color: *color });
+                    }
+                }
+            }
+        });
+    f.render_widget(canvas, area);
+}
+
+fn columns(values: &[f64], width: usize) -> Vec<f64> {
+    let n = values.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    (0..width)
+        .map(|c| {
+            let from = c * n / width;
+            let to = ((c + 1) * n / width).clamp(from + 1, n);
+            values[from..to].iter().copied().fold(0.0, f64::max)
+        })
+        .collect()
 }
 
 /// Filled graph as in btop: download grows up from the middle, upload down.
@@ -194,6 +277,26 @@ mod tests {
         for text in ["tellus", "backup", "cpu", "mem", "disk", "network", "postgres", "quit"] {
             assert!(s.contains(text), "missing {text}");
         }
+    }
+
+    #[test]
+    fn cycles_through_history_ranges() {
+        let mut app = App::default();
+        app.update(vec![probe("tellus", 1, Some(snap(0, 10, 5)))]);
+        app.next_range();
+        app.trend = vec![shawk_common::TrendPoint {
+            time: chrono::Utc::now(),
+            values: TrendValues { cpu: Some(40.0), cpu_max: Some(81.0), ..Default::default() },
+        }];
+        let s = screen(&app, 80, 24);
+        assert!(s.contains("last 24h") && s.contains("cpu · top 81%"), "{s}");
+        app.next_range();
+        assert!(screen(&app, 80, 24).contains("last 7d · no history yet"));
+        app.next_range();
+        app.next_range();
+        assert_eq!(app.range, None);
+        assert_eq!(columns(&[1.0, 9.0, 2.0, 3.0], 2), [9.0, 3.0]);
+        assert_eq!(columns(&[1.0, 2.0], 4), [1.0, 1.0, 2.0, 2.0]);
     }
 
     #[test]

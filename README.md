@@ -275,6 +275,12 @@ close an alarm. Recoveries are always posted. A failed post is retried (the last
 200 events are kept). If something recovers while the server is down, no `ok`
 is sent for it.
 
+## History
+
+The dashboards show live data, and 24 h, 7 d or 30 d (`t` in `shawk-tui`) with
+averages and peaks. The server summarises snapshots into 5 minute blocks once a
+minute; both are kept for 30 days.
+
 ## Not yet built
 
 - Admin UI for registering probes (it's a raw curl call right now).

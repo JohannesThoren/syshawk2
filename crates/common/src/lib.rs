@@ -127,5 +127,7 @@ pub enum WsEvent {
     StatusChanged { probe_id: Uuid, status: ProbeStatus },
 }
 
+pub mod trend;
+pub use trend::{Range, TrendPoint, TrendValues};
 pub mod alerts;
 pub use alerts::{AlertConfig, AlertSettings, Limits, MailSettings, Overrides, Rule, Target, WebhookSettings};

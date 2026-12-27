@@ -144,3 +144,28 @@ export async function saveAlerts(settings: AlertSettingsData): Promise<void> {
     throw new Error("Not saved: check the ranges, that warnings are below critical, and the addresses.");
   if (!res.ok) throw new Error(`Couldn't save (${res.status}).`);
 }
+
+export type TrendRange = "24h" | "7d" | "30d";
+
+/** One time bucket; everything is null when the probe sent nothing. */
+export interface TrendPoint {
+  time: string;
+  cpu: number | null;
+  cpu_max: number | null;
+  mem: number | null;
+  mem_max: number | null;
+  disk: number | null;
+  rx: number | null;
+  rx_max: number | null;
+  tx: number | null;
+  tx_max: number | null;
+}
+
+export async function fetchTrend(probeId: string, range: TrendRange): Promise<TrendPoint[]> {
+  const res = await fetch(`${API_URL}/api/probes/${probeId}/trend?range=${range}`, {
+    cache: "no-store",
+    credentials: "include",
+  });
+  if (!res.ok) throw new Error(`Couldn't load the history (${res.status}).`);
+  return res.json();
+}

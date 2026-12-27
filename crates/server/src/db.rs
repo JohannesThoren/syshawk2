@@ -165,6 +165,121 @@ pub async fn history(
     .await
 }
 
+#[derive(sqlx::FromRow)]
+pub struct TrendRow {
+    pub bucket: i64,
+    pub cpu: Option<f64>,
+    pub cpu_max: Option<f64>,
+    pub mem: Option<f64>,
+    pub mem_max: Option<f64>,
+    pub disk: Option<f64>,
+    pub rx: Option<f64>,
+    pub rx_max: Option<f64>,
+    pub tx: Option<f64>,
+    pub tx_max: Option<f64>,
+}
+
+pub async fn newest_rollup(pool: &PgPool, probe_id: Uuid) -> sqlx::Result<Option<DateTime<Utc>>> {
+    sqlx::query_scalar("SELECT max(time) FROM rollups WHERE probe_id = $1")
+        .bind(probe_id)
+        .fetch_one(pool)
+        .await
+}
+
+/// (Re)summarises every bucket from `since`, which must be the start of one.
+pub async fn roll_up(
+    pool: &PgPool,
+    probe_id: Uuid,
+    since: DateTime<Utc>,
+    bucket_secs: i64,
+) -> sqlx::Result<()> {
+    sqlx::query(
+        r#"
+        WITH samples AS (
+            SELECT
+                time,
+                extract(epoch FROM time - lag(time) OVER (ORDER BY time))::float8 AS secs,
+                cpu_global_pct::float8 AS cpu,
+                (mem_used_bytes * 100.0 / NULLIF(mem_total_bytes, 0))::float8 AS mem,
+                (SELECT (1 - (d->>'available_bytes')::float8
+                             / NULLIF((d->>'total_bytes')::float8, 0)) * 100
+                   FROM jsonb_array_elements(disks) d
+                  ORDER BY d->>'mount_point' <> '/' LIMIT 1) AS disk,
+                (SELECT sum((n->>'bytes_received_delta')::float8)
+                   FROM jsonb_array_elements(network) n) AS rx,
+                (SELECT sum((n->>'bytes_transmitted_delta')::float8)
+                   FROM jsonb_array_elements(network) n) AS tx
+            FROM snapshots
+            -- Reaches a little further back to know the gap before the first sample.
+            WHERE probe_id = $1 AND time >= $2 - INTERVAL '2 minutes'
+        ),
+        -- After a gap a delta covers an unknown time, so it gives no rate.
+        rated AS (
+            SELECT *, CASE WHEN secs BETWEEN 0.5 AND 120 THEN secs END AS span FROM samples
+            WHERE time >= $2
+        )
+        INSERT INTO rollups (probe_id, time, samples, cpu, cpu_max, mem, mem_max, disk,
+                             rx_bytes, rx_max, tx_bytes, tx_max, net_secs)
+        SELECT
+            $1, to_timestamp(floor(extract(epoch FROM time) / $3) * $3), count(*),
+            avg(cpu), max(cpu), avg(mem), max(mem), max(disk),
+            sum(rx) FILTER (WHERE span IS NOT NULL), max(rx / span),
+            sum(tx) FILTER (WHERE span IS NOT NULL), max(tx / span), sum(span)
+        FROM rated
+        GROUP BY 2
+        ON CONFLICT (probe_id, time) DO UPDATE SET
+            samples = EXCLUDED.samples, cpu = EXCLUDED.cpu, cpu_max = EXCLUDED.cpu_max,
+            mem = EXCLUDED.mem, mem_max = EXCLUDED.mem_max, disk = EXCLUDED.disk,
+            rx_bytes = EXCLUDED.rx_bytes, rx_max = EXCLUDED.rx_max,
+            tx_bytes = EXCLUDED.tx_bytes, tx_max = EXCLUDED.tx_max,
+            net_secs = EXCLUDED.net_secs
+        "#,
+    )
+    .bind(probe_id)
+    .bind(since)
+    .bind(bucket_secs)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_rollups_before(pool: &PgPool, before: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM rollups WHERE time < $1")
+        .bind(before)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+/// One row per bucket that has data; `bucket` counts buckets since 1970.
+pub async fn trend(
+    pool: &PgPool,
+    probe_id: Uuid,
+    since: DateTime<Utc>,
+    bucket_secs: i64,
+) -> sqlx::Result<Vec<TrendRow>> {
+    sqlx::query_as::<_, TrendRow>(
+        r#"
+        SELECT
+            floor(extract(epoch FROM time) / $3)::bigint AS bucket,
+            sum(cpu * samples) / sum(samples) AS cpu, max(cpu_max) AS cpu_max,
+            sum(mem * samples) / sum(samples) AS mem, max(mem_max) AS mem_max,
+            max(disk) AS disk,
+            sum(rx_bytes) / NULLIF(sum(net_secs), 0) AS rx, max(rx_max) AS rx_max,
+            sum(tx_bytes) / NULLIF(sum(net_secs), 0) AS tx, max(tx_max) AS tx_max
+        FROM rollups
+        WHERE probe_id = $1 AND time >= $2
+        GROUP BY 1
+        ORDER BY 1
+        "#,
+    )
+    .bind(probe_id)
+    .bind(since)
+    .bind(bucket_secs)
+    .fetch_all(pool)
+    .await
+}
+
 pub async fn load_alert_settings(pool: &PgPool) -> sqlx::Result<Option<AlertSettings>> {
     let row: Option<(sqlx::types::Json<AlertSettings>,)> =
         sqlx::query_as("SELECT data FROM alert_settings")

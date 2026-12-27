@@ -2,7 +2,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import { ProbeSummary, Snapshot } from "@/lib/types";
-import { fetchHistory, formatBytes, formatUptime, timeAgo } from "@/lib/api";
+import { fetchHistory, formatBytes, formatUptime, timeAgo, TrendRange } from "@/lib/api";
+import { TrendView } from "./TrendView";
 import { StatusBadge } from "./StatusBadge";
 import { DiskList } from "./DiskList";
 import { severityColor } from "@/lib/severity";
@@ -17,6 +18,7 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
   const [history, setHistory] = useState<Snapshot[]>([]);
   const [openMetric, setOpenMetric] = useState<MetricKind | null>(null);
   const [editingLayout, setEditingLayout] = useState(false);
+  const [range, setRange] = useState<TrendRange | null>(null);
   const { graphs, syncNetwork, setGraph, setSyncNetwork } = useGraphSettings();
   const lastTimestamp = useRef<string | null>(null);
 
@@ -116,16 +118,29 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-end gap-4">
-          {editingLayout && (
+          <div className="mr-auto flex gap-1" role="group" aria-label="time range">
+            {([null, "24h", "7d", "30d"] as const).map((r) => (
+              <button key={r ?? "live"} onClick={() => setRange(r)} aria-pressed={range === r}
+                className={range === r ? "btn btn-primary" : "btn"}>
+                {r ?? "live"}
+              </button>
+            ))}
+          </div>
+          {!range && editingLayout && (
             <label className="flex items-center gap-2 font-mono text-xs text-muted">
               <input type="checkbox" checked={syncNetwork} onChange={(e) => setSyncNetwork(e.target.checked)} />
               same scale for download and upload
             </label>
           )}
-          <button onClick={() => setEditingLayout(!editingLayout)} aria-pressed={editingLayout} className="btn">
-            {editingLayout ? "Done" : "Edit layout"}
-          </button>
+          {!range && (
+            <button onClick={() => setEditingLayout(!editingLayout)} aria-pressed={editingLayout} className="btn">
+              {editingLayout ? "Done" : "Edit layout"}
+            </button>
+          )}
         </div>
+        {range ? (
+          <TrendView probeId={probe.id} range={range} />
+        ) : (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
         <MetricCard
           label="cpu"
@@ -186,6 +201,7 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           ]}
         />
         </div>
+        )}
       </section>
 
       {openMetric && (

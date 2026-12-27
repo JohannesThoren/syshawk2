@@ -1,4 +1,4 @@
-use shawk_common::{ProbeSummary, Snapshot};
+use shawk_common::{ProbeSummary, Range, Snapshot, TrendPoint};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -10,6 +10,10 @@ pub struct App {
     pub probes: Vec<ProbeSummary>,
     selected: Option<Uuid>,
     history: HashMap<Uuid, Vec<Snapshot>>,
+    /// `None` shows live data.
+    pub range: Option<Range>,
+    /// History for `range` and the selected probe.
+    pub trend: Vec<TrendPoint>,
     /// Shown in the footer when the last refresh failed.
     pub error: Option<String>,
 }
@@ -55,6 +59,17 @@ impl App {
         let Some(i) = self.selected_index() else { return };
         let next = i.saturating_add_signed(step).min(self.probes.len() - 1);
         self.selected = Some(self.probes[next].id);
+        self.trend.clear();
+    }
+
+    pub fn next_range(&mut self) {
+        self.range = match self.range {
+            None => Some(Range::Day),
+            Some(Range::Day) => Some(Range::Week),
+            Some(Range::Week) => Some(Range::Month),
+            Some(Range::Month) => None,
+        };
+        self.trend.clear();
     }
 
     pub fn history(&self) -> &[Snapshot] {

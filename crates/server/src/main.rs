@@ -5,6 +5,7 @@ mod login_limit;
 mod middleware;
 mod offline_sweep;
 mod origin;
+mod rollup;
 mod routes;
 mod session;
 mod state;
@@ -85,6 +86,7 @@ async fn main() -> anyhow::Result<()> {
     info!(group = %required_group, "dashboard access restricted to this host group");
 
     tokio::spawn(offline_sweep::run(state.clone()));
+    tokio::spawn(rollup::run(state.clone()));
     if mailer.is_none() {
         info!("ALERT_MAILER_URL is unset - mail alarms are off");
     }
@@ -108,6 +110,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/alerts", routes::alerts::route())
         .route("/api/probes", get(routes::probes::list))
         .route("/api/probes/:id/history", get(routes::probes::history))
+        .route("/api/probes/:id/trend", get(routes::probes::trend))
         .route("/api/ws", get(routes::ws::ws_handler))
         .route_layer(from_fn_with_state(state.clone(), middleware::require_session));
 

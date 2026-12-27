@@ -2,6 +2,8 @@ use anyhow::Context;
 use app::App;
 use client::Client;
 use limits::{Editor, Outcome, Server};
+use shawk_common::Range;
+use uuid::Uuid;
 use ratatui::{
     crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     DefaultTerminal,
@@ -86,6 +88,8 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
     let mut loaded = HashSet::new();
     let mut next_refresh = Instant::now();
     let mut editor: Option<Editor> = None;
+    // What `app.trend` holds, and when it was fetched.
+    let mut fetched: Option<(Uuid, Range, Instant)> = None;
     loop {
         if Instant::now() >= next_refresh {
             match client.probes().await {
@@ -104,6 +108,21 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                     app.backfill(id, older);
                     loaded.insert(id);
                 }
+            }
+        }
+        if let (Some(id), Some(range)) = (app.selected_probe().map(|p| p.id), app.range) {
+            let current = fetched.is_some_and(|(i, r, at)| {
+                (i, r) == (id, range) && at.elapsed() < Duration::from_secs(60)
+            });
+            if !current {
+                match client.trend(id, range).await {
+                    Ok(points) => app.trend = points,
+                    Err(e) => {
+                        app.trend.clear();
+                        app.error = Some(e.to_string());
+                    }
+                }
+                fetched = Some((id, range, Instant::now()));
             }
         }
         terminal.draw(|f| {
@@ -141,6 +160,7 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                     }
                     Err(e) => app.error = Some(e.to_string()),
                 },
+                KeyCode::Char('t') => app.next_range(),
                 KeyCode::Up | KeyCode::Char('k') => app.select(-1),
                 KeyCode::Down | KeyCode::Char('j') => app.select(1),
                 _ => {}

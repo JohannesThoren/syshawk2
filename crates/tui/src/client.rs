@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use reqwest::{header, StatusCode, Url};
-use shawk_common::{AlertConfig, AlertSettings, ProbeSummary, Snapshot};
+use shawk_common::{AlertConfig, AlertSettings, ProbeSummary, Range, Snapshot, TrendPoint};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -76,6 +76,10 @@ impl Client {
 
     pub async fn history(&self, id: Uuid) -> Result<Vec<Snapshot>> {
         self.get(&format!("/api/probes/{id}/history")).await
+    }
+
+    pub async fn trend(&self, id: Uuid, range: Range) -> Result<Vec<TrendPoint>> {
+        self.get(&format!("/api/probes/{id}/trend?range={}", range.label())).await
     }
 
     pub async fn alerts(&self) -> Result<AlertConfig> {

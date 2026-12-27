@@ -1,12 +1,13 @@
 use crate::{auth, db, state::AppState};
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     Json,
 };
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use shawk_common::{
-    OFFLINE_THRESHOLD_SECS, ProbeStatus, ProbeSummary, RegisterProbeRequest, RegisterProbeResponse,
+    OFFLINE_THRESHOLD_SECS, ProbeStatus, ProbeSummary, Range, RegisterProbeRequest,
+    RegisterProbeResponse, TrendPoint, TrendValues,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -113,6 +114,68 @@ pub async fn history(
         out.push(row.into_snapshot().map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?);
     }
     Ok(Json(out))
+}
+
+#[derive(serde::Deserialize)]
+pub struct TrendQuery {
+    range: Range,
+}
+
+pub async fn trend(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<TrendQuery>,
+) -> Result<Json<Vec<TrendPoint>>, StatusCode> {
+    let size = query.range.bucket_secs();
+    // The newest bucket is the one now falls in.
+    let first = Utc::now().timestamp().div_euclid(size) - query.range.buckets() + 1;
+    let since = DateTime::from_timestamp(first * size, 0).ok_or(StatusCode::INTERNAL_SERVER_ERROR)?;
+    let rows = db::trend(&state.pool, id, since, size).await.map_err(internal_error)?;
+    Ok(Json(fill(rows, first, query.range)))
+}
+
+/// Every bucket of the range in order, so that outages show as holes.
+fn fill(rows: Vec<db::TrendRow>, first: i64, range: Range) -> Vec<TrendPoint> {
+    let mut rows = rows.into_iter().peekable();
+    (first..first + range.buckets())
+        .filter_map(|bucket| {
+            while rows.next_if(|r| r.bucket < bucket).is_some() {}
+            let values = rows.next_if(|r| r.bucket == bucket).map(|r| TrendValues {
+                cpu: r.cpu,
+                cpu_max: r.cpu_max,
+                mem: r.mem,
+                mem_max: r.mem_max,
+                disk: r.disk,
+                rx: r.rx,
+                rx_max: r.rx_max,
+                tx: r.tx,
+                tx_max: r.tx_max,
+            });
+            let time = DateTime::from_timestamp(bucket * range.bucket_secs(), 0)?;
+            Some(TrendPoint { time, values: values.unwrap_or_default() })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(bucket: i64, cpu: f64) -> db::TrendRow {
+        db::TrendRow {
+            bucket, cpu: Some(cpu), cpu_max: None, mem: None, mem_max: None,
+            disk: None, rx: None, rx_max: None, tx: None, tx_max: None,
+        }
+    }
+
+    #[test]
+    fn a_trend_has_every_bucket_and_holes_where_data_is_missing() {
+        let points = fill(vec![row(99, 1.0), row(101, 2.0)], 100, Range::Day);
+        assert_eq!(points.len(), 288);
+        assert_eq!(points[0].values.cpu, None);
+        assert_eq!(points[1].values.cpu, Some(2.0));
+        assert_eq!(points[1].time.timestamp(), 101 * 300);
+    }
 }
 
 fn internal_error(e: sqlx::Error) -> StatusCode {
