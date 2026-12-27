@@ -147,18 +147,14 @@ export async function saveAlerts(settings: AlertSettingsData): Promise<void> {
 
 export type TrendRange = "24h" | "7d" | "30d";
 
-/** One time bucket; everything is null when the probe sent nothing. */
+/** The peaks of one time bucket; everything is null when the probe sent nothing. */
 export interface TrendPoint {
   time: string;
   cpu: number | null;
-  cpu_max: number | null;
   mem: number | null;
-  mem_max: number | null;
   disk: number | null;
   rx: number | null;
-  rx_max: number | null;
   tx: number | null;
-  tx_max: number | null;
 }
 
 export async function fetchTrend(probeId: string, range: TrendRange): Promise<TrendPoint[]> {

@@ -142,14 +142,10 @@ fn fill(rows: Vec<db::TrendRow>, first: i64, range: Range) -> Vec<TrendPoint> {
             while rows.next_if(|r| r.bucket < bucket).is_some() {}
             let values = rows.next_if(|r| r.bucket == bucket).map(|r| TrendValues {
                 cpu: r.cpu,
-                cpu_max: r.cpu_max,
                 mem: r.mem,
-                mem_max: r.mem_max,
                 disk: r.disk,
                 rx: r.rx,
-                rx_max: r.rx_max,
                 tx: r.tx,
-                tx_max: r.tx_max,
             });
             let time = DateTime::from_timestamp(bucket * range.bucket_secs(), 0)?;
             Some(TrendPoint { time, values: values.unwrap_or_default() })
@@ -162,10 +158,7 @@ mod tests {
     use super::*;
 
     fn row(bucket: i64, cpu: f64) -> db::TrendRow {
-        db::TrendRow {
-            bucket, cpu: Some(cpu), cpu_max: None, mem: None, mem_max: None,
-            disk: None, rx: None, rx_max: None, tx: None, tx_max: None,
-        }
+        db::TrendRow { bucket, cpu: Some(cpu), mem: None, disk: None, rx: None, tx: None }
     }
 
     #[test]

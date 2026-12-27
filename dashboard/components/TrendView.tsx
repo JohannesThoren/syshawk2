@@ -84,19 +84,19 @@ export function TrendView({ probeId, range }: { probeId: string; range: TrendRan
     <div className="space-y-4">
       <p className="font-mono text-xs text-muted">The highest value in each period. Gaps: no data.</p>
       <Chart {...shared} title="cpu" max={100} format={percent} series={[
-        { key: "cpu_max", name: "peak", color: "var(--lg-accent)" },
+        { key: "cpu", name: "peak", color: "var(--lg-accent)" },
       ]} />
       <Chart {...shared} title="memory" max={100} format={percent} series={[
-        { key: "mem_max", name: "peak", color: "var(--lg-accent)" },
+        { key: "mem", name: "peak", color: "var(--lg-accent)" },
       ]} />
       <Chart {...shared} title="disk" max={100} format={percent} series={[
         { key: "disk", name: "peak", color: "var(--lg-accent)" },
       ]} />
       <Chart {...shared} title="download" format={rate} series={[
-        { key: "rx_max", name: "peak", color: "var(--lg-info)" },
+        { key: "rx", name: "peak", color: "var(--lg-info)" },
       ]} />
       <Chart {...shared} title="upload" format={rate} series={[
-        { key: "tx_max", name: "peak", color: "var(--lg-accent)" },
+        { key: "tx", name: "peak", color: "var(--lg-accent)" },
       ]} />
     </div>
   );

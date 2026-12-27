@@ -150,14 +150,14 @@ fn trends(f: &mut Frame, area: Rect, app: &App, range: Range) {
     };
     let top = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
     for (area, title, peaks, color) in [
-        (cpu, "cpu", series(|v| v.cpu_max), Color::Green),
-        (mem, "mem", series(|v| v.mem_max), Color::Yellow),
+        (cpu, "cpu", series(|v| v.cpu), Color::Green),
+        (mem, "mem", series(|v| v.mem), Color::Yellow),
         (disk, "disk", series(|v| v.disk), Color::Magenta),
     ] {
         let block = Block::bordered().title(format!("{title} · top {:.0}%", top(&peaks)));
         filled(f, area, block, 0.0, 100.0, vec![(peaks, 1.0, color)]);
     }
-    let (rx, tx) = (series(|v| v.rx_max), series(|v| v.tx_max));
+    let (rx, tx) = (series(|v| v.rx), series(|v| v.tx));
     let peak = top(&rx).max(top(&tx)).max(1.0);
     let block = Block::bordered().title(Line::from(vec![
         Span::raw("network "),
@@ -286,7 +286,7 @@ mod tests {
         app.next_range();
         app.trend = vec![shawk_common::TrendPoint {
             time: chrono::Utc::now(),
-            values: TrendValues { cpu: Some(40.0), cpu_max: Some(81.0), ..Default::default() },
+            values: TrendValues { cpu: Some(81.0), ..Default::default() },
         }];
         let s = screen(&app, 80, 24);
         assert!(s.contains("last 24h") && s.contains("cpu · top 81%"), "{s}");

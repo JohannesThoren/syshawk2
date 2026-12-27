@@ -169,14 +169,10 @@ pub async fn history(
 pub struct TrendRow {
     pub bucket: i64,
     pub cpu: Option<f64>,
-    pub cpu_max: Option<f64>,
     pub mem: Option<f64>,
-    pub mem_max: Option<f64>,
     pub disk: Option<f64>,
     pub rx: Option<f64>,
-    pub rx_max: Option<f64>,
     pub tx: Option<f64>,
-    pub tx_max: Option<f64>,
 }
 
 pub async fn newest_rollup(pool: &PgPool, probe_id: Uuid) -> sqlx::Result<Option<DateTime<Utc>>> {
@@ -218,21 +214,15 @@ pub async fn roll_up(
             SELECT *, CASE WHEN secs BETWEEN 0.5 AND 120 THEN secs END AS span FROM samples
             WHERE time >= $2
         )
-        INSERT INTO rollups (probe_id, time, samples, cpu, cpu_max, mem, mem_max, disk,
-                             rx_bytes, rx_max, tx_bytes, tx_max, net_secs)
+        INSERT INTO rollups (probe_id, time, cpu, mem, disk, rx, tx)
         SELECT
-            $1, to_timestamp(floor(extract(epoch FROM time) / $3) * $3), count(*),
-            avg(cpu), max(cpu), avg(mem), max(mem), max(disk),
-            sum(rx) FILTER (WHERE span IS NOT NULL), max(rx / span),
-            sum(tx) FILTER (WHERE span IS NOT NULL), max(tx / span), sum(span)
+            $1, to_timestamp(floor(extract(epoch FROM time) / $3) * $3),
+            max(cpu), max(mem), max(disk), max(rx / span), max(tx / span)
         FROM rated
         GROUP BY 2
         ON CONFLICT (probe_id, time) DO UPDATE SET
-            samples = EXCLUDED.samples, cpu = EXCLUDED.cpu, cpu_max = EXCLUDED.cpu_max,
-            mem = EXCLUDED.mem, mem_max = EXCLUDED.mem_max, disk = EXCLUDED.disk,
-            rx_bytes = EXCLUDED.rx_bytes, rx_max = EXCLUDED.rx_max,
-            tx_bytes = EXCLUDED.tx_bytes, tx_max = EXCLUDED.tx_max,
-            net_secs = EXCLUDED.net_secs
+            cpu = EXCLUDED.cpu, mem = EXCLUDED.mem, disk = EXCLUDED.disk,
+            rx = EXCLUDED.rx, tx = EXCLUDED.tx
         "#,
     )
     .bind(probe_id)
@@ -262,11 +252,8 @@ pub async fn trend(
         r#"
         SELECT
             floor(extract(epoch FROM time) / $3)::bigint AS bucket,
-            sum(cpu * samples) / sum(samples) AS cpu, max(cpu_max) AS cpu_max,
-            sum(mem * samples) / sum(samples) AS mem, max(mem_max) AS mem_max,
-            max(disk) AS disk,
-            sum(rx_bytes) / NULLIF(sum(net_secs), 0) AS rx, max(rx_max) AS rx_max,
-            sum(tx_bytes) / NULLIF(sum(net_secs), 0) AS tx, max(tx_max) AS tx_max
+            max(cpu) AS cpu, max(mem) AS mem, max(disk) AS disk,
+            max(rx) AS rx, max(tx) AS tx
         FROM rollups
         WHERE probe_id = $1 AND time >= $2
         GROUP BY 1

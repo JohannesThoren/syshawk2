@@ -39,19 +39,15 @@ impl Range {
     }
 }
 
-/// Averages and peaks within a bucket. Percent, and bytes per second.
+/// The highest value within a bucket; averages would hide spikes. Percent, and bytes per second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct TrendValues {
     pub cpu: Option<f64>,
-    pub cpu_max: Option<f64>,
     pub mem: Option<f64>,
-    pub mem_max: Option<f64>,
     /// The root disk, or the first one.
     pub disk: Option<f64>,
     pub rx: Option<f64>,
-    pub rx_max: Option<f64>,
     pub tx: Option<f64>,
-    pub tx_max: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
