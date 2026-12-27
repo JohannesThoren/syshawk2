@@ -43,8 +43,10 @@ pub enum Target {
     Swap,
     /// Five minute load as a percentage of the core count.
     Load,
-    /// Traffic in both directions, MB/s.
-    Network,
+    /// Download, MB/s.
+    NetworkDown,
+    /// Upload, MB/s.
+    NetworkUp,
     /// One disk on one server, by mount point.
     Mount(String),
     /// A process that must be running on one server, by name.
@@ -56,14 +58,14 @@ impl Target {
     pub fn max(&self) -> f64 {
         match self {
             Target::Load => 1000.0,
-            Target::Network => 100_000.0,
+            Target::NetworkDown | Target::NetworkUp => 100_000.0,
             _ => 100.0,
         }
     }
 
     pub fn unit(&self) -> &'static str {
         match self {
-            Target::Network => "MB/s",
+            Target::NetworkDown | Target::NetworkUp => "MB/s",
             Target::Offline | Target::Process(_) => "",
             _ => "%",
         }
@@ -84,7 +86,8 @@ pub struct Limits {
     pub offline: Rule,
     pub swap: Rule,
     pub load: Rule,
-    pub network: Rule,
+    pub network_down: Rule,
+    pub network_up: Rule,
 }
 
 impl Default for Limits {
@@ -96,7 +99,8 @@ impl Default for Limits {
             offline: Rule::new(0.0, 120),
             swap: Rule::off(50.0, 300),
             load: Rule::off(150.0, 300),
-            network: Rule::off(100.0, 300),
+            network_down: Rule::off(100.0, 300),
+            network_up: Rule::off(100.0, 300),
         }
     }
 }
@@ -116,7 +120,9 @@ pub struct Overrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub load: Option<Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub network: Option<Rule>,
+    pub network_down: Option<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_up: Option<Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mounts: BTreeMap<String, Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -162,7 +168,8 @@ impl AlertSettings {
             Target::Offline => o.offline,
             Target::Swap => o.swap,
             Target::Load => o.load,
-            Target::Network => o.network,
+            Target::NetworkDown => o.network_down,
+            Target::NetworkUp => o.network_up,
             Target::Mount(m) => o.mounts.get(m).copied(),
             Target::Process(p) => o.processes.get(p).copied(),
         }
@@ -184,7 +191,8 @@ impl AlertSettings {
             Target::Offline => self.defaults.offline,
             Target::Swap => self.defaults.swap,
             Target::Load => self.defaults.load,
-            Target::Network => self.defaults.network,
+            Target::NetworkDown => self.defaults.network_down,
+            Target::NetworkUp => self.defaults.network_up,
             Target::Mount(_) => self.rule(server, &Target::Disk),
             Target::Process(_) => Rule::new(0.0, 60),
         }
@@ -200,7 +208,8 @@ impl AlertSettings {
                 Target::Offline => self.defaults.offline = rule,
                 Target::Swap => self.defaults.swap = rule,
                 Target::Load => self.defaults.load = rule,
-                Target::Network => self.defaults.network = rule,
+                Target::NetworkDown => self.defaults.network_down = rule,
+                Target::NetworkUp => self.defaults.network_up = rule,
                 Target::Mount(_) | Target::Process(_) => {}
             }
             return;
@@ -213,7 +222,8 @@ impl AlertSettings {
             Target::Offline => o.offline = Some(rule),
             Target::Swap => o.swap = Some(rule),
             Target::Load => o.load = Some(rule),
-            Target::Network => o.network = Some(rule),
+            Target::NetworkDown => o.network_down = Some(rule),
+            Target::NetworkUp => o.network_up = Some(rule),
             Target::Mount(m) => {
                 o.mounts.insert(m.clone(), rule);
             }
@@ -233,7 +243,8 @@ impl AlertSettings {
             Target::Offline => o.offline = None,
             Target::Swap => o.swap = None,
             Target::Load => o.load = None,
-            Target::Network => o.network = None,
+            Target::NetworkDown => o.network_down = None,
+            Target::NetworkUp => o.network_up = None,
             Target::Mount(m) => {
                 o.mounts.remove(m);
             }
@@ -287,7 +298,8 @@ impl AlertSettings {
             && limits(Target::Disk, &d.disk)
             && limits(Target::Swap, &d.swap)
             && limits(Target::Load, &d.load)
-            && limits(Target::Network, &d.network)
+            && limits(Target::NetworkDown, &d.network_down)
+            && limits(Target::NetworkUp, &d.network_up)
             && offline(&d.offline)
             && addresses(&self.mail.recipients)
             && (self.mail.remind_after_secs == 0
@@ -300,7 +312,8 @@ impl AlertSettings {
                     (Target::Disk, o.disk),
                     (Target::Swap, o.swap),
                     (Target::Load, o.load),
-                    (Target::Network, o.network),
+                    (Target::NetworkDown, o.network_down),
+                    (Target::NetworkUp, o.network_up),
                 ]
                 .into_iter()
                 .all(|(t, r)| r.map_or(true, |r| limits(t, &r)))

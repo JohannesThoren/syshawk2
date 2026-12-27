@@ -10,7 +10,8 @@ const KINDS: { kind: AlertKind; label: string; unit: string; max: number }[] = [
   { kind: "memory", label: "Memory", unit: "%", max: 100 },
   { kind: "swap", label: "Swap", unit: "%", max: 100 },
   { kind: "load", label: "Load", unit: "%", max: 1000 },
-  { kind: "network", label: "Network", unit: "MB/s", max: 100000 },
+  { kind: "network_down", label: "Download", unit: "MB/s", max: 100000 },
+  { kind: "network_up", label: "Upload", unit: "MB/s", max: 100000 },
   { kind: "disk", label: "Disks", unit: "%", max: 100 },
   { kind: "offline", label: "Offline", unit: "", max: 0 },
 ];

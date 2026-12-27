@@ -237,11 +237,11 @@ again when it recovers. Create an API key under `/nycklar` in the mailer, set
 `.env.example` for the limits), then `docker compose up -d --build`.
 
 Alarms are edited with **Alarms** in the web dashboard or `g` in `shawk-tui`.
-CPU, memory, swap, load (per core), network (MB/s), disks and offline each have
+CPU, memory, swap, load (per core), download and upload (MB/s), disks and offline each have
 a default for all servers, and a server can override any of them. Each disk can
 have its own rule, and a server can watch processes by name. Every alarm except
 offline and processes has a critical limit and an optional warning limit. Swap,
-load and network are off until you switch them on.
+load, download and upload are off until you switch them on.
 
 Recipients can be set for everyone or per server (empty means `ALERT_TO`), and
 you choose whether recoveries are mailed and how often an active alarm is

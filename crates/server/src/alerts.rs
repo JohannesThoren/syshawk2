@@ -13,29 +13,30 @@ const MAX_QUEUED: usize = 200;
 #[derive(Clone)]
 pub struct Live {
     pub at: DateTime<Utc>,
-    /// Both directions, all real interfaces. `None` until a second snapshot.
-    pub bytes_per_sec: Option<f64>,
+    /// (down, up) over all real interfaces. `None` until a second snapshot.
+    pub bytes_per_sec: Option<(f64, f64)>,
     pub processes: Vec<String>,
 }
 
 impl Live {
     pub fn new(previous: Option<&Live>, now: DateTime<Utc>, s: &Snapshot) -> Self {
-        let bytes: u64 = s
-            .network
-            .iter()
-            // Loopback and container plumbing would count the same bytes twice.
-            .filter(|n| {
-                !["lo", "veth", "br-", "docker"].iter().any(|p| n.interface_name.starts_with(p))
-            })
-            .map(|n| n.bytes_received_delta.saturating_add(n.bytes_transmitted_delta))
-            .fold(0, u64::saturating_add);
+        // Loopback and container plumbing would count the same bytes twice.
+        let real = s.network.iter().filter(|n| {
+            !["lo", "veth", "br-", "docker"].iter().any(|p| n.interface_name.starts_with(p))
+        });
+        let (down, up) = real.fold((0u64, 0u64), |(down, up), n| {
+            (
+                down.saturating_add(n.bytes_received_delta),
+                up.saturating_add(n.bytes_transmitted_delta),
+            )
+        });
         let secs = previous.map(|p| (now - p.at).num_milliseconds() as f64 / 1000.0);
         Self {
             at: now,
             // After a gap the delta covers an unknown time.
             bytes_per_sec: secs
                 .filter(|s| (1.0..=120.0).contains(s))
-                .map(|s| bytes as f64 / s),
+                .map(|s| (down as f64 / s, up as f64 / s)),
             processes: s.process_names.iter().take(4000).cloned().collect(),
         }
     }
@@ -263,8 +264,9 @@ fn readings(s: &Snapshot, live: Option<&Live>) -> Vec<(Target, String, f64)> {
         let load = s.load_average.five / s.cpu.core_count as f64 * 100.0;
         out.push((Target::Load, "load".to_string(), load));
     }
-    if let Some(bytes) = live.and_then(|l| l.bytes_per_sec) {
-        out.push((Target::Network, "nätverk".to_string(), bytes / 1_000_000.0));
+    if let Some((down, up)) = live.and_then(|l| l.bytes_per_sec) {
+        out.push((Target::NetworkDown, "nedladdning".to_string(), down / 1_000_000.0));
+        out.push((Target::NetworkUp, "uppladdning".to_string(), up / 1_000_000.0));
     }
     for d in s.disks.iter().filter(|d| !d.is_removable) {
         let used = d.total_bytes.saturating_sub(d.available_bytes);
@@ -562,6 +564,32 @@ mod tests {
         s.set_recipients(Some(Uuid::from_u128(1)), vec!["ops@example.com".into()]);
         let events = e.tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
         assert_eq!(events[0].to, ["ops@example.com"]);
+    }
+
+    #[test]
+    fn download_and_upload_are_measured_apart() {
+        let interface = |name: &str, rx, tx| shawk_common::NetworkInfo {
+            interface_name: name.into(),
+            bytes_received_total: 0,
+            bytes_transmitted_total: 0,
+            bytes_received_delta: rx,
+            bytes_transmitted_delta: tx,
+        };
+        let snapshot: Snapshot = serde_json::from_value(serde_json::json!({
+            "hostname": "t", "timestamp": at(0), "uptime_secs": 1,
+            "cpu": {"global_usage_pct": 0, "per_core_usage_pct": [], "core_count": 1, "brand": ""},
+            "memory": {"total_bytes": 1, "used_bytes": 0, "swap_total_bytes": 0, "swap_used_bytes": 0},
+            "disks": [], "network": [], "processes": [],
+            "load_average": {"one": 0, "five": 0, "fifteen": 0},
+        }))
+        .unwrap();
+        let snapshot = Snapshot {
+            network: vec![interface("eth0", 20_000_000, 4_000_000), interface("lo", 9, 9)],
+            ..snapshot
+        };
+        let first = Live::new(None, at(0), &snapshot);
+        let second = Live::new(Some(&first), at(2), &snapshot);
+        assert_eq!(second.bytes_per_sec, Some((10_000_000.0, 2_000_000.0)));
     }
 
     #[tokio::test]
