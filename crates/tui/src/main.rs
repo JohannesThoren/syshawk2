@@ -93,8 +93,8 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
     let mut loaded = HashSet::new();
     let mut next_refresh = Instant::now();
     let mut editor: Option<Editor> = None;
-    // The history popup: entries and how far it is scrolled.
-    let mut history: Option<(Vec<shawk_common::AlarmEvent>, usize)> = None;
+    // The alarm popup: open alarms, history and the cursor.
+    let mut history: Option<(Vec<client::Active>, Vec<shawk_common::AlarmEvent>, usize)> = None;
     let mut checks: Option<(checks::Checks, Instant)> = None;
     // What `app.trend` holds, and when it was fetched.
     let mut fetched: Option<(Uuid, Range, Instant)> = None;
@@ -148,8 +148,8 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
             if let Some(editor) = &editor {
                 editor.draw(f);
             }
-            if let Some((events, scroll)) = &history {
-                log::draw(f, events, *scroll);
+            if let Some((active, events, cursor)) = &history {
+                log::draw(f, active, events, *cursor);
             }
             if let Some((open, _)) = &checks {
                 open.draw(f);
@@ -187,11 +187,24 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                 }
                 continue;
             }
-            if let Some((events, scroll)) = &mut history {
+            if let Some((active, events, cursor)) = &mut history {
+                let last = (active.len() + events.len()).saturating_sub(1);
                 match key.code {
-                    KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
-                    KeyCode::Down | KeyCode::Char('j') => {
-                        *scroll = (*scroll + 1).min(events.len().saturating_sub(1))
+                    KeyCode::Up | KeyCode::Char('k') => *cursor = cursor.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => *cursor = (*cursor + 1).min(last),
+                    KeyCode::Char('a') => {
+                        if let Some(alarm) = active.get(*cursor) {
+                            if let Err(e) = client.ack(alarm).await {
+                                app.error = Some(e.to_string());
+                            }
+                            // Show who has it now.
+                            if let Ok(fresh) = client.active_alarms().await {
+                                *active = fresh;
+                            }
+                            if let Ok(fresh) = client.alarm_history().await {
+                                *events = fresh;
+                            }
+                        }
                     }
                     KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('l') => history = None,
                     _ => {}
@@ -238,14 +251,15 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                 KeyCode::Char('c') => match client.checks().await {
                     Ok(items) => {
                         let mut open = checks::Checks::default();
+                        open.ping_base = client.ping_url("");
                         open.set(items);
                         checks = Some((open, Instant::now()));
                     }
                     Err(e) => app.error = Some(e.to_string()),
                 },
-                KeyCode::Char('l') => match client.alarm_history().await {
-                    Ok(events) => history = Some((events, 0)),
-                    Err(e) => app.error = Some(e.to_string()),
+                KeyCode::Char('l') => match (client.active_alarms().await, client.alarm_history().await) {
+                    (Ok(active), Ok(events)) => history = Some((active, events, 0)),
+                    (Err(e), _) | (_, Err(e)) => app.error = Some(e.to_string()),
                 },
                 KeyCode::Up | KeyCode::Char('k') => app.select(-1),
                 KeyCode::Down | KeyCode::Char('j') => app.select(1),

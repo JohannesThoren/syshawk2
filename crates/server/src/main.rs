@@ -124,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/auth/login", post(routes::auth::login))
         .route("/api/auth/logout", post(routes::auth::logout))
         .route("/api/auth/me", get(routes::auth::me))
+        .route("/api/ping/:token", get(routes::checks::ping).post(routes::checks::ping))
         .route("/healthz", get(|| async { "ok" }));
 
     // Routes a logged-in dashboard user can reach.
@@ -131,6 +132,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/alerts", routes::alerts::route())
         .route("/api/alerts/history", get(routes::alerts::history))
         .route("/api/alerts/test", post(routes::alerts::test))
+        .route("/api/alerts/active", get(routes::alerts::active))
+        .route("/api/alerts/ack", post(routes::alerts::ack))
         .route("/api/probes", get(routes::probes::list))
         .route("/api/dashboard/probes", post(routes::probes::register_from_dashboard))
         .route(

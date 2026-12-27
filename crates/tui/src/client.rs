@@ -33,7 +33,18 @@ pub struct CheckView {
     pub id: Uuid,
     pub name: String,
     pub target: String,
+    /// For jobs: the secret part of the ping address.
+    pub token: Option<String>,
     pub result: Option<CheckResult>,
+}
+
+#[derive(serde::Deserialize)]
+pub struct Active {
+    pub server_id: Uuid,
+    pub alarm: String,
+    pub status: String,
+    pub message: String,
+    pub acked_by: Option<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -117,6 +128,22 @@ impl Client {
             .send()
             .await?;
         anyhow::ensure!(res.status().is_success(), "could not silence: {}", res.status());
+        Ok(())
+    }
+
+    pub fn ping_url(&self, token: &str) -> String {
+        format!("{}/api/ping/{token}", self.base)
+    }
+
+    pub async fn active_alarms(&self) -> Result<Vec<Active>> {
+        self.get("/api/alerts/active").await
+    }
+
+    pub async fn ack(&self, alarm: &Active) -> Result<()> {
+        let body = serde_json::json!({ "server_id": alarm.server_id, "alarm": alarm.alarm });
+        let req = self.http.post(format!("{}/api/alerts/ack", self.base)).json(&body);
+        let res = req.header(header::COOKIE, &self.cookie).send().await?;
+        anyhow::ensure!(res.status().is_success(), "not acknowledged: {}", res.status());
         Ok(())
     }
 

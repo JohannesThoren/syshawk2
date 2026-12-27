@@ -5,7 +5,7 @@ use crate::{db, state::AppState};
 use chrono::{DateTime, Datelike, Timelike, Utc};
 use serde::Serialize;
 use shawk_common::{AlertSettings, Rule, ServiceInfo, Snapshot, Target, OFFLINE_THRESHOLD_SECS};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{collections::{HashMap, HashSet}, sync::Arc, time::Duration};
 use uuid::Uuid;
 
 /// How long the alarm history is kept.
@@ -68,6 +68,8 @@ pub struct Observation {
 pub struct CheckObservation {
     pub id: Uuid,
     pub name: String,
+    /// A job that pings us, not something we call.
+    pub job: bool,
     pub result: crate::checks::CheckResult,
 }
 
@@ -141,6 +143,8 @@ fn alarm_key(target: &Target) -> String {
         Target::NetworkDown => "network_down".into(),
         Target::NetworkUp => "network_up".into(),
         Target::Temperature => "temperature".into(),
+        Target::DiskFull => "disk_full".into(),
+        Target::MountFull(m) => format!("disk_full:{m}"),
         Target::Mount(m) => format!("disk:{m}"),
         Target::Process(p) if p.starts_with("service:") || p.starts_with("docker:") => p.clone(),
         Target::Process(p) => format!("process:{p}"),
@@ -151,6 +155,8 @@ fn alarm_key(target: &Target) -> String {
 struct Condition {
     warning: Latch,
     critical: Latch,
+    /// The key events carry, to tell which alarms are still open.
+    alarm: String,
     /// The level last reported, and when.
     level: u8,
     reported: Option<DateTime<Utc>>,
@@ -226,6 +232,76 @@ fn worded(settings: &AlertSettings, remind: bool, key: &str, values: &[(&str, &s
     }
 }
 
+/// An alarm that has not recovered.
+#[derive(Debug, Clone, Serialize)]
+pub struct Active {
+    pub server_id: Uuid,
+    pub server: String,
+    pub alarm: String,
+    pub status: &'static str,
+    pub message: String,
+    pub since: DateTime<Utc>,
+    /// Set once someone has taken it: no more reminders.
+    pub acked_by: Option<String>,
+}
+
+/// The open alarms. Kept in memory, so after a restart reminders resume.
+#[derive(Default)]
+pub struct Alarms(HashMap<(Uuid, String), Active>);
+
+impl Alarms {
+    fn update(&mut self, events: &[Event], open: &HashSet<(Uuid, String)>) {
+        for e in events.iter().filter(|e| !e.reminder) {
+            let key = (e.server_id, e.alarm.clone());
+            let since = self.0.get(&key).map_or(e.time, |a| a.since);
+            // A new event means things changed, so it has to be taken again.
+            self.0.insert(key, Active {
+                server_id: e.server_id,
+                server: e.server.clone(),
+                alarm: e.alarm.clone(),
+                status: e.status,
+                message: e.line.clone(),
+                since,
+                acked_by: None,
+            });
+        }
+        self.0.retain(|key, _| open.contains(key));
+    }
+
+    fn is_acked(&self, e: &Event) -> bool {
+        self.0.get(&(e.server_id, e.alarm.clone())).is_some_and(|a| a.acked_by.is_some())
+    }
+
+    /// Oldest first.
+    pub fn list(&self) -> Vec<Active> {
+        let mut all: Vec<Active> = self.0.values().cloned().collect();
+        all.sort_by(|a, b| (a.since, &a.message).cmp(&(b.since, &b.message)));
+        all
+    }
+
+    /// The history entry to write, or `None` if it is not open or already taken.
+    pub fn ack(&mut self, server_id: Uuid, alarm: &str, user: &str) -> Option<Event> {
+        let a = self.0.get_mut(&(server_id, alarm.to_string()))?;
+        if a.acked_by.is_some() {
+            return None;
+        }
+        a.acked_by = Some(user.to_string());
+        Some(Event {
+            to: Vec::new(),
+            mail: false,
+            line: format!("acknowledged by {user}: {}", a.message),
+            server_id,
+            server: a.server.clone(),
+            alarm: a.alarm.clone(),
+            status: a.status,
+            reminder: false,
+            value: None,
+            limit: None,
+            time: Utc::now(),
+        })
+    }
+}
+
 /// Turns observations into the lines worth mailing.
 pub struct Engine {
     /// Silence before this is our own downtime, not the probe's.
@@ -238,6 +314,26 @@ pub struct Engine {
 impl Engine {
     pub fn new(started: DateTime<Utc>) -> Self {
         Self { started, probes: HashMap::new(), checks: HashMap::new() }
+    }
+
+    /// (server or check, alarm) for everything that is wrong right now.
+    pub fn open_alarms(&self) -> HashSet<(Uuid, String)> {
+        let mut open = HashSet::new();
+        for (id, probe) in &self.probes {
+            if probe.offline.level != OK {
+                open.insert((*id, "offline".to_string()));
+            }
+            let wrong = probe.conditions.values().filter(|c| c.level != OK);
+            open.extend(wrong.map(|c| (*id, c.alarm.clone())));
+        }
+        for (id, (down, cert)) in &self.checks {
+            for (c, alarm) in [(down, "check:down"), (cert, "check:cert")] {
+                if c.level != OK {
+                    open.insert((*id, alarm.to_string()));
+                }
+            }
+        }
+        open
     }
 
     pub fn tick_checks(
@@ -276,9 +372,11 @@ impl Engine {
             };
             let r = &o.result;
             if r.failures >= DOWN_AFTER {
-                settle(down, CRITICAL, "check:down", "check_down", &r.detail, "");
+                let key = if o.job { "job_late" } else { "check_down" };
+                settle(down, CRITICAL, "check:down", key, &r.detail, "");
             } else if r.ok {
-                settle(down, OK, "check:down", "check_up", "", "");
+                let key = if o.job { "job_ping" } else { "check_up" };
+                settle(down, OK, "check:down", key, "", "");
             }
             if let Some(days) = r.cert_days {
                 let level = if days <= CERT_CRITICAL_DAYS {
@@ -386,15 +484,19 @@ impl Engine {
                     continue;
                 }
                 let c = state.conditions.entry(label.clone()).or_default();
+                c.alarm = alarm_key(target);
+                let forecast = matches!(target, Target::MountFull(_));
                 let process = matches!(target, Target::Process(_));
                 let limit = if process { 1.0 } else { rule.limit };
-                c.critical.update(*value >= limit, now, rule.after_secs);
+                // Days left is the one reading where less is worse.
+                let over = if forecast { *value <= limit } else { *value >= limit };
+                c.critical.update(over, now, rule.after_secs);
                 match rule.warn {
                     Some(warn) => c.warning.update(*value >= warn, now, rule.after_secs),
                     None => c.warning = Latch::default(),
                 }
                 let level = if c.critical.active {
-                    CRITICAL
+                    if forecast { WARNING } else { CRITICAL }
                 } else if c.warning.active {
                     WARNING
                 } else {
@@ -405,10 +507,15 @@ impl Engine {
                 let mail = level >= before || settings.mail.send_ok;
                 let crossed = match level {
                     CRITICAL if !process => Some(rule.limit),
+                    WARNING if forecast => Some(rule.limit),
                     WARNING => rule.warn,
                     _ => None,
                 };
                 let (key, name, unit) = match target {
+                    Target::MountFull(_) => {
+                        let key = if level == OK { "disk_full_ok" } else { "disk_full" };
+                        (key, label.trim_end_matches(" forecast").to_string(), String::new())
+                    }
                     Target::Process(p) => {
                         let key = if level == OK { "running" } else { "stopped" };
                         (key, watch_label(p), String::new())
@@ -472,6 +579,35 @@ fn readings(s: &Snapshot, live: Option<&Live>) -> Vec<(Target, String, f64)> {
         ));
     }
     out
+}
+
+/// Less than this between the two snapshots says too little about the trend.
+const FORECAST_MIN_SECS: i64 = 6 * 3600;
+/// What "not filling up" is shown as.
+const NEVER: f64 = 100_000.0;
+
+/// Days until each disk is full, going by how it grew since `then`.
+fn forecasts(then: &Snapshot, now: &Snapshot) -> Vec<(Target, String, f64)> {
+    let secs = (now.timestamp - then.timestamp).num_seconds();
+    if secs < FORECAST_MIN_SECS {
+        return Vec::new();
+    }
+    let used = |d: &shawk_common::DiskInfo| d.total_bytes.saturating_sub(d.available_bytes);
+    now.disks
+        .iter()
+        .filter(|d| !d.is_removable)
+        .filter_map(|d| {
+            let before = then.disks.iter().find(|b| b.mount_point == d.mount_point)?;
+            let grown = used(d) as f64 - used(before) as f64;
+            let days = if grown <= 0.0 {
+                NEVER
+            } else {
+                (d.available_bytes as f64 / (grown / secs as f64 * 86_400.0)).min(NEVER)
+            };
+            let label = format!("disk {}", d.mount_point);
+            Some((Target::MountFull(d.mount_point.clone()), format!("{label} forecast"), days))
+        })
+        .collect()
 }
 
 fn subject(settings: &AlertSettings, lines: &[String]) -> String {
@@ -596,7 +732,7 @@ async fn observe_checks(state: &AppState) -> sqlx::Result<Vec<CheckObservation>>
         .into_iter()
         .filter_map(|c| {
             let result = results.get(&c.id)?.clone();
-            Some(CheckObservation { id: c.id, name: c.name, result })
+            Some(CheckObservation { id: c.id, job: c.kind == "job", name: c.name, result })
         })
         .collect())
 }
@@ -607,13 +743,22 @@ async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
     for row in db::list_probes(&state.pool).await? {
         let latest = db::latest_snapshot(&state.pool, row.id).await?;
         let live = state.live.read().unwrap().get(&row.id).cloned();
+        let latest = latest.and_then(|r| r.into_snapshot().ok());
+        let mut values = Vec::new();
+        if let Some(now) = &latest {
+            values = readings(now, live.as_ref());
+            let since = now.timestamp - chrono::Duration::hours(24);
+            if let Some(then) = db::first_snapshot_since(&state.pool, row.id, since).await? {
+                if let Ok(then) = then.into_snapshot() {
+                    values.extend(forecasts(&then, now));
+                }
+            }
+        }
         out.push(Observation {
             id: row.id,
             name: row.name,
             last_seen: row.last_seen,
-            readings: latest
-                .and_then(|r| r.into_snapshot().ok())
-                .map_or_else(Vec::new, |s| readings(&s, live.as_ref())),
+            readings: values,
             processes: live.as_ref().map(|l| l.processes.clone()).unwrap_or_default(),
             services: live.map(|l| l.services).unwrap_or_default(),
             silenced: silences.contains_key(&row.id) || in_maintenance(state, Some(row.id)),
@@ -757,6 +902,8 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
                 if !in_maintenance(&state, None) {
                     events.extend(engine.tick_checks(Utc::now(), &settings, &checks));
                 }
+                state.alarms.write().unwrap().update(&events, &engine.open_alarms());
+                events.retain(|e| !(e.reminder && state.alarms.read().unwrap().is_acked(e)));
                 for event in events.iter().filter(|e| !e.reminder) {
                     if let Err(e) = db::record_alarm(&state.pool, event).await {
                         tracing::error!(error = %e, "could not record an alarm");
@@ -970,6 +1117,7 @@ mod tests {
         let mut e = Engine::new(at(0));
         let s = AlertSettings::default();
         let check = |failures: u32, cert_days| CheckObservation {
+            job: false,
             id: Uuid::from_u128(7),
             name: "website".into(),
             result: crate::checks::CheckResult {
@@ -1003,6 +1151,54 @@ mod tests {
         assert_eq!(e.tick(at(600), &[obs(600, 95.0, 1.0)]), ["STILL: tellus is hot: 95%"]);
         assert_eq!(subject(&e.1, &["x".into()]), "[ops] x");
         assert_eq!(subject(&e.1, &["x".into(), "y".into()]), "syshawk: 2 events");
+    }
+
+    #[test]
+    fn a_filling_disk_is_forecast_and_warned_about() {
+        let snap = |secs: i64, free: u64| -> Snapshot {
+            serde_json::from_value(serde_json::json!({
+                "hostname": "t", "timestamp": at(secs), "uptime_secs": 1,
+                "cpu": {"global_usage_pct": 0.0, "per_core_usage_pct": [], "core_count": 1, "brand": ""},
+                "memory": {"total_bytes": 1, "used_bytes": 0, "swap_total_bytes": 0, "swap_used_bytes": 0},
+                "disks": [{"mount_point": "/", "name": "d", "total_bytes": 1000, "available_bytes": free, "file_system": "ext4", "is_removable": false}],
+                "network": [], "processes": [], "load_average": {"one": 0.0, "five": 0.0, "fifteen": 0.0}
+            }))
+            .unwrap()
+        };
+        assert!(forecasts(&snap(0, 500), &snap(3600, 400)).is_empty(), "too short to tell");
+        // 100 bytes in 12 hours with 400 left is two days.
+        assert_eq!(forecasts(&snap(0, 500), &snap(43_200, 400))[0].2, 2.0);
+        assert_eq!(forecasts(&snap(0, 400), &snap(43_200, 400))[0].2, NEVER);
+
+        let mut e = Harness::new(0);
+        e.1.defaults.disk_full.after_secs = 0;
+        let with = |t: i64, days: f64| {
+            let mut o = obs(t, 1.0, 1.0);
+            o.readings = vec![(Target::MountFull("/".into()), "disk / forecast".into(), days)];
+            o
+        };
+        assert_eq!(e.tick(at(0), &[with(0, 2.0)]), ["WARNING tellus: disk / is full in about 2 days"]);
+        assert!(e.0.open_alarms().contains(&(Uuid::from_u128(1), "disk_full:/".into())) || e.0.open_alarms().len() == 1);
+        assert_eq!(e.tick(at(10), &[with(10, NEVER)]), ["OK tellus: disk / is no longer filling up"]);
+        assert!(e.0.open_alarms().is_empty());
+    }
+
+    #[test]
+    fn an_acknowledged_alarm_is_not_repeated_until_it_changes() {
+        let id = Uuid::from_u128(9);
+        let event = |status| Event {
+            to: vec![], mail: true, line: "x".into(), server_id: id, server: "s".into(), alarm: "cpu".into(),
+            status, reminder: false, value: None, limit: None, time: at(0),
+        };
+        let open = HashSet::from([(id, "cpu".to_string())]);
+        let mut alarms = Alarms::default();
+        alarms.update(&[event("warning")], &open);
+        assert_eq!(alarms.ack(id, "cpu", "jo").unwrap().line, "acknowledged by jo: x");
+        assert!(alarms.ack(id, "cpu", "jo").is_none() && alarms.is_acked(&event("warning")));
+        alarms.update(&[event("critical")], &open);
+        assert!(!alarms.is_acked(&event("critical")));
+        alarms.update(&[], &HashSet::new());
+        assert!(alarms.list().is_empty() && alarms.ack(id, "cpu", "jo").is_none());
     }
 
     #[test]

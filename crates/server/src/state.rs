@@ -27,6 +27,7 @@ pub struct AppState {
     /// The configured channels, for the test button.
     pub channels: (Option<crate::alerts::Mailer>, Option<crate::alerts::Webhook>),
     pub timezone: chrono_tz::Tz,
+    pub alarms: std::sync::Arc<std::sync::RwLock<crate::alerts::Alarms>>,
 }
 
 impl AppState {
@@ -52,6 +53,7 @@ impl AppState {
             webhook_configured: false,
             channels: (None, None),
             timezone: chrono_tz::UTC,
+            alarms: Default::default(),
         }
     }
 }

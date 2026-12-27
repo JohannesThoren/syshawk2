@@ -157,6 +157,20 @@ pub async fn latest_snapshot(pool: &PgPool, probe_id: Uuid) -> sqlx::Result<Opti
     .await
 }
 
+pub async fn first_snapshot_since(
+    pool: &PgPool,
+    probe_id: Uuid,
+    since: DateTime<Utc>,
+) -> sqlx::Result<Option<SnapshotRow>> {
+    sqlx::query_as::<_, SnapshotRow>(
+        "SELECT * FROM snapshots WHERE probe_id = $1 AND time >= $2 ORDER BY time ASC LIMIT 1",
+    )
+    .bind(probe_id)
+    .bind(since)
+    .fetch_optional(pool)
+    .await
+}
+
 pub async fn history(
     pool: &PgPool,
     probe_id: Uuid,

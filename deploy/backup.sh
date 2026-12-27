@@ -15,6 +15,10 @@ dump() {
         echo "backup written: $file"
         # Only after a good dump, so failures never eat the old ones.
         find "$DIR" -name 'shawk-*.dump' -mtime +"$KEEP" -delete
+        # Tells a shawk job check that the night's backup happened.
+        if [ -n "${BACKUP_PING_URL:-}" ]; then
+            wget -q -T 10 -O /dev/null "$BACKUP_PING_URL" || echo "could not ping" >&2
+        fi
     else
         rm -f "$file.tmp"
         echo "backup FAILED" >&2

@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { addCheck, Check, fetchChecks, removeCheck } from "@/lib/api";
+import { addCheck, Check, fetchChecks, pingUrl, removeCheck } from "@/lib/api";
 
 export function Checks({ onClose }: { onClose: () => void }) {
   const [checks, setChecks] = useState<Check[]>([]);
@@ -49,9 +49,10 @@ export function Checks({ onClose }: { onClose: () => void }) {
           <select className="input" aria-label="check type" value={kind} onChange={(e) => setKind(e.target.value as Check["kind"])}>
             <option value="http">http(s)</option>
             <option value="tcp">port</option>
+            <option value="job">job</option>
           </select>
           <input className="input w-full min-w-0" aria-label="address"
-            placeholder={kind === "http" ? "https://example.com" : "host:port"}
+            placeholder={{ http: "https://example.com", tcp: "host:port", job: "must ping every, e.g. 25h" }[kind]}
             value={target} onChange={(e) => setTarget(e.target.value)} />
           <button className="btn btn-primary" disabled={!name.trim() || !target.trim()}>Add</button>
         </form>
@@ -63,15 +64,18 @@ export function Checks({ onClose }: { onClose: () => void }) {
                 {!c.result ? "… waiting" : c.result.ok ? "✓ up" : "✕ down"}
               </span>
               <strong>{c.name}</strong>
-              <span className="min-w-0 break-all text-muted">{c.target}</span>
+              <span className="min-w-0 break-all text-muted">{c.kind === "job" ? `every ${c.target}` : c.target}</span>
               <span className="text-muted">
-                {c.result?.detail}
+                {c.kind === "job" && c.result && !c.result.ok ? "no ping in time" : c.result?.detail}
                 {c.result?.cert_days != null && ` · certificate ${c.result.cert_days} days`}
               </span>
               <button type="button" className="btn ml-auto"
                 onClick={() => window.confirm(`Remove the check ${c.name}?`) && run(removeCheck(c.id))}>
                 Remove
               </button>
+              {c.token && (
+                <code className="w-full select-all break-all text-muted">{pingUrl(c.token)}</code>
+              )}
             </li>
           ))}
         </ul>

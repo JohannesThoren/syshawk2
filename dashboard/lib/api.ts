@@ -113,7 +113,7 @@ export interface AlertRule {
   after_secs: number;
 }
 
-export type AlertKind = "cpu" | "memory" | "disk" | "offline" | "swap" | "load" | "network_down" | "network_up" | "temperature";
+export type AlertKind = "cpu" | "memory" | "disk" | "offline" | "swap" | "load" | "network_down" | "network_up" | "temperature" | "disk_full";
 
 export interface AlertOverrides extends Partial<Record<AlertKind, AlertRule>> {
   mounts?: Record<string, AlertRule>;
@@ -216,6 +216,33 @@ export interface AlarmEvent {
   message: string;
 }
 
+export interface ActiveAlarm {
+  server_id: string;
+  alarm: string;
+  status: "critical" | "warning" | "ok";
+  message: string;
+  since: string;
+  acked_by: string | null;
+}
+
+export async function fetchActiveAlarms(): Promise<ActiveAlarm[]> {
+  const res = await fetch(`${API_URL}/api/alerts/active`, { cache: "no-store", credentials: "include" });
+  if (!res.ok) throw new Error(`Couldn't load the open alarms (${res.status}).`);
+  return res.json();
+}
+
+export async function ackAlarm({ server_id, alarm }: ActiveAlarm): Promise<void> {
+  const res = await fetch(`${API_URL}/api/alerts/ack`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server_id, alarm }),
+  });
+  if (!res.ok) throw new Error(`Couldn't acknowledge it (${res.status}).`);
+}
+
+export const pingUrl = (token: string) => `${API_URL}/api/ping/${token}`;
+
 export async function fetchAlarmHistory(): Promise<AlarmEvent[]> {
   const res = await fetch(`${API_URL}/api/alerts/history`, { cache: "no-store", credentials: "include" });
   if (!res.ok) throw new Error(`Couldn't load the alarm history (${res.status}).`);
@@ -240,8 +267,9 @@ export const silenceProbe = (id: string, minutes: number) => changeProbe(`${id}/
 export interface Check {
   id: string;
   name: string;
-  kind: "http" | "tcp";
+  kind: "http" | "tcp" | "job";
   target: string;
+  token: string | null;
   result: { ok: boolean; detail: string; cert_days: number | null; at: string } | null;
 }
 
@@ -258,7 +286,7 @@ export async function addCheck(check: Pick<Check, "name" | "kind" | "target">): 
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(check),
   });
-  if (res.status === 400) throw new Error("Use a name, and a full http(s) address or host:port.");
+  if (res.status === 400) throw new Error("Use a name, and a full http(s) address, host:port or a period like 25h.");
   if (!res.ok) throw new Error(`Couldn't add the check (${res.status}).`);
 }
 

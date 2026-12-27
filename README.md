@@ -71,6 +71,29 @@ sudo usermod -aG docker shawk && sudo systemctl restart shawk-probe
 Access to Docker is as powerful as root on that host, so add it only where you
 want container alarms.
 
+## Scheduled jobs
+
+Add a check of type **job** with how often it should report, such as `25h`
+(`m`, `h` or `d`). It gets a secret ping address; call it when the job is done:
+
+```sh
+./backup.sh && curl -fsS https://monitor.example/api/ping/<token>
+```
+
+If no ping arrives within the period, you get an alarm. For the built-in backup,
+put `http://server:8080/api/ping/<token>` in `BACKUP_PING_URL`.
+
+## Disk forecast
+
+**Disk full within** (default 7 days) warns when a disk, at the rate it grew
+over the last 24 hours, will be full that soon. It needs six hours of history.
+
+## Acknowledging
+
+Open alarms are listed at the top of **Log** (`l` in the terminal dashboard,
+then `a`). Acknowledging stops the reminders until the alarm clears or changes.
+It is forgotten if the server restarts.
+
 ## Maintenance windows
 
 Weekly times when nothing is judged or said, for one server or for everything

@@ -55,15 +55,31 @@ pub async fn create(
     if checks::list(&state.pool).await.map_err(internal)?.len() >= checks::MAX_CHECKS {
         return Err(StatusCode::CONFLICT);
     }
-    sqlx::query("INSERT INTO checks (id, name, kind, target) VALUES ($1, $2, $3, $4)")
+    let token = (req.kind == "job").then(|| Uuid::new_v4().simple().to_string());
+    sqlx::query("INSERT INTO checks (id, name, kind, target, token) VALUES ($1, $2, $3, $4, $5)")
         .bind(Uuid::new_v4())
         .bind(name)
         .bind(&req.kind)
         .bind(target)
+        .bind(token)
         .execute(&state.pool)
         .await
         .map_err(internal)?;
     Ok(StatusCode::CREATED)
+}
+
+/// What a job calls when it is done. The token in the address is the key.
+pub async fn ping(State(state): State<Arc<AppState>>, Path(token): Path<String>) -> Result<StatusCode, StatusCode> {
+    let done = sqlx::query("UPDATE checks SET last_ping = now() WHERE token = $1")
+        .bind(token)
+        .execute(&state.pool)
+        .await
+        .map_err(internal)?;
+    if done.rows_affected() > 0 {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
 }
 
 pub async fn remove(

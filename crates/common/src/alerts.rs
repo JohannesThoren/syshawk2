@@ -49,6 +49,10 @@ pub enum Target {
     NetworkUp,
     /// The hottest sensor, °C.
     Temperature,
+    /// Days until a disk is full. Fires when at or below the limit.
+    DiskFull,
+    /// The forecast for one mount point; follows `DiskFull`.
+    MountFull(String),
     /// One disk on one server, by mount point.
     Mount(String),
     /// A process that must be running on one server, by name.
@@ -60,6 +64,7 @@ impl Target {
     pub fn max(&self) -> f64 {
         match self {
             Target::Load => 1000.0,
+            Target::DiskFull | Target::MountFull(_) => 365.0,
             Target::Temperature => 120.0,
             Target::NetworkDown | Target::NetworkUp => 100_000.0,
             _ => 100.0,
@@ -71,6 +76,7 @@ impl Target {
             Target::NetworkDown | Target::NetworkUp => "MB/s",
             Target::Offline | Target::Process(_) => "",
             Target::Temperature => "°C",
+            Target::DiskFull | Target::MountFull(_) => "days",
             _ => "%",
         }
     }
@@ -93,6 +99,8 @@ pub struct Limits {
     pub network_down: Rule,
     pub network_up: Rule,
     pub temperature: Rule,
+    /// The limit is in days, and it has no warning level.
+    pub disk_full: Rule,
 }
 
 impl Default for Limits {
@@ -107,6 +115,7 @@ impl Default for Limits {
             network_down: Rule::off(100.0, 300),
             network_up: Rule::off(100.0, 300),
             temperature: Rule::off(80.0, 300),
+            disk_full: Rule::new(7.0, 3600),
         }
     }
 }
@@ -131,6 +140,8 @@ pub struct Overrides {
     pub network_up: Option<Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub temperature: Option<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_full: Option<Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mounts: BTreeMap<String, Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -168,6 +179,10 @@ pub const TEXTS: &[(&str, &str, &str)] = &[
     ("online", "Server back", "{level} {server}: back online"),
     ("stopped", "Watched thing stopped", "{level} {server}: {name} is not running"),
     ("running", "Watched thing back", "{level} {server}: {name} is running"),
+    ("disk_full", "Disk filling up", "{level} {server}: {name} is full in about {value} days"),
+    ("disk_full_ok", "Disk no longer filling up", "{level} {server}: {name} is no longer filling up"),
+    ("job_late", "Job did not report", "{level} {server}: no ping within {detail}"),
+    ("job_ping", "Job reports again", "{level} {server}: ping received again"),
     ("check_down", "Check failing", "{level} {server}: not responding ({detail})"),
     ("check_up", "Check back", "{level} {server}: responding again"),
     ("cert_expiring", "Certificate expiring", "{level} {server}: certificate expires in {days} days"),
@@ -301,6 +316,7 @@ impl AlertSettings {
             Target::NetworkDown => o.network_down,
             Target::NetworkUp => o.network_up,
             Target::Temperature => o.temperature,
+            Target::DiskFull | Target::MountFull(_) => o.disk_full,
             Target::Mount(m) => o.mounts.get(m).copied(),
             Target::Process(p) => o.processes.get(p).copied(),
         }
@@ -325,6 +341,7 @@ impl AlertSettings {
             Target::NetworkDown => self.defaults.network_down,
             Target::NetworkUp => self.defaults.network_up,
             Target::Temperature => self.defaults.temperature,
+            Target::DiskFull | Target::MountFull(_) => self.defaults.disk_full,
             Target::Mount(_) => self.rule(server, &Target::Disk),
             Target::Process(_) => Rule::new(0.0, 60),
         }
@@ -343,7 +360,8 @@ impl AlertSettings {
                 Target::NetworkDown => self.defaults.network_down = rule,
                 Target::NetworkUp => self.defaults.network_up = rule,
                 Target::Temperature => self.defaults.temperature = rule,
-                Target::Mount(_) | Target::Process(_) => {}
+                Target::DiskFull => self.defaults.disk_full = rule,
+                Target::MountFull(_) | Target::Mount(_) | Target::Process(_) => {}
             }
             return;
         };
@@ -358,6 +376,8 @@ impl AlertSettings {
             Target::NetworkDown => o.network_down = Some(rule),
             Target::NetworkUp => o.network_up = Some(rule),
             Target::Temperature => o.temperature = Some(rule),
+            Target::DiskFull => o.disk_full = Some(rule),
+            Target::MountFull(_) => {}
             Target::Mount(m) => {
                 o.mounts.insert(m.clone(), rule);
             }
@@ -379,6 +399,8 @@ impl AlertSettings {
             Target::Load => o.load = None,
             Target::NetworkDown => o.network_down = None,
             Target::NetworkUp => o.network_up = None,
+            Target::DiskFull => o.disk_full = None,
+            Target::MountFull(_) => {}
             Target::Temperature => o.temperature = None,
             Target::Mount(m) => {
                 o.mounts.remove(m);
@@ -444,6 +466,9 @@ impl AlertSettings {
             && limits(Target::NetworkDown, &d.network_down)
             && limits(Target::NetworkUp, &d.network_up)
             && limits(Target::Temperature, &d.temperature)
+            && limits(Target::DiskFull, &d.disk_full)
+            && d.disk_full.warn.is_none()
+            && self.servers.values().all(|o| o.disk_full.map_or(true, |r| limits(Target::DiskFull, &r) && r.warn.is_none()))
             && offline(&d.offline)
             && addresses(&self.mail.recipients)
             && (self.mail.remind_after_secs == 0

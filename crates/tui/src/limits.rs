@@ -96,6 +96,7 @@ impl Editor {
             rule(Target::NetworkUp, "upload"),
             rule(Target::Temperature, "temp °C"),
             rule(Target::Disk, "disks"),
+            rule(Target::DiskFull, "full within"),
             rule(Target::Offline, "offline"),
         ];
         if let Some(s) = self.server() {
@@ -246,6 +247,10 @@ impl Editor {
 
     /// `]` on a rule without a warning adds one; going below 1 removes it.
     fn warn(&mut self, by: f64) {
+        // A forecast has only the one level.
+        if matches!(self.selected(), Row::Rule(Target::DiskFull | Target::MountFull(_), _)) {
+            return;
+        }
         let Row::Rule(target, _) = self.selected() else { return };
         if !target.has_limit() {
             return;
@@ -468,7 +473,7 @@ mod tests {
     fn edits_the_default_within_bounds() {
         let mut e = editor();
         e.key(KeyCode::Left);
-        for _ in 0..8 {
+        for _ in 0..9 {
             e.key(KeyCode::Down);
         }
         for _ in 0..20 {
@@ -485,7 +490,7 @@ mod tests {
     fn gives_one_server_and_disk_its_own_rule_and_can_undo_it() {
         let mut e = editor();
         e.key(KeyCode::Tab);
-        for _ in 0..9 {
+        for _ in 0..10 {
             e.key(KeyCode::Down);
         }
         e.key(KeyCode::Char(' '));

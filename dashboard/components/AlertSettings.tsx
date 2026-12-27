@@ -15,6 +15,7 @@ const KINDS: { kind: AlertKind; label: string; unit: string; max: number }[] = [
   { kind: "network_up", label: "Upload", unit: "MB/s", max: 100000 },
   { kind: "temperature", label: "Temperature", unit: "°C", max: 120 },
   { kind: "disk", label: "Disks", unit: "%", max: 100 },
+  { kind: "disk_full", label: "Disk full within", unit: "days", max: 365 },
   { kind: "offline", label: "Offline", unit: "", max: 0 },
 ];
 
@@ -123,7 +124,7 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
         </label>
         {unit && (
           <>
-            <input type="number" min={1} max={max} step="any" className="input !w-24 text-right"
+            <input type="number" min={1} max={max} step="any" className={`input !w-24 text-right ${unit === "days" ? "invisible" : ""}`}
               placeholder="warn" aria-label={`${label} warning limit`} disabled={!rule.enabled}
               value={number(rule.warn)}
               onChange={(e) => change({ warn: e.target.value === "" ? undefined : e.target.valueAsNumber })} />

@@ -6,7 +6,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::Line,
-    widgets::{Block, Clear, Paragraph},
+    widgets::{Block, Clear, Paragraph, Wrap},
     Frame,
 };
 use uuid::Uuid;
@@ -20,6 +20,8 @@ pub struct Checks {
     /// The check that one more `d` removes.
     doomed: Option<Uuid>,
     pub error: Option<String>,
+    /// Where the server is, to show ping addresses.
+    pub ping_base: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -33,7 +35,14 @@ pub enum Outcome {
 /// The target is the last word, so names may hold spaces.
 fn parse(text: &str) -> Option<Outcome> {
     let (name, target) = text.trim().rsplit_once(' ')?;
-    let kind = if target.starts_with("http://") || target.starts_with("https://") { "http" } else { "tcp" };
+    let period = target.strip_suffix(['m', 'h', 'd']).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    let kind = if target.starts_with("http://") || target.starts_with("https://") {
+        "http"
+    } else if period {
+        "job"
+    } else {
+        "tcp"
+    };
     Some(Outcome::Add { name: name.trim().to_string(), kind, target: target.to_string() })
 }
 
@@ -98,7 +107,9 @@ impl Checks {
                     Some(r) => {
                         let cert = r.cert_days.map_or(String::new(), |d| format!(" · cert {d} d"));
                         let (mark, color) = if r.ok { ("✓", Color::Green) } else { ("✗", Color::Red) };
-                        (mark, color, format!("{}{cert}", r.detail))
+                        let late = c.token.is_some() && !r.ok;
+                        let detail = if late { "no ping in time, expected every" } else { &r.detail };
+                        (mark, color, format!("{detail}{cert}"))
                     }
                 };
                 let mut style = Style::new().fg(color);
@@ -112,6 +123,10 @@ impl Checks {
             lines.push(Line::from(" no checks yet, press a"));
         }
         lines.push(Line::default());
+        // Too long for the list, so the selected job's address goes below it.
+        if let Some(token) = self.items.get(self.row).and_then(|c| c.token.as_ref()) {
+            lines.push(Line::from(format!(" ping: {}{token}", self.ping_base)));
+        }
         if let Some(e) = &self.error {
             lines.push(Line::from(format!(" {e}")));
         }
@@ -120,7 +135,7 @@ impl Checks {
         }
         match &self.typing {
             Some(text) => {
-                lines.push(Line::from(format!(" name and URL or host:port: {text}_")));
+                lines.push(Line::from(format!(" name and URL, host:port or 25h: {text}_")));
                 lines.push(Line::styled(" enter add · esc cancel", dim));
             }
             None => lines.push(Line::styled(" a add · d remove · ↑/↓ · esc close", dim)),
@@ -131,7 +146,7 @@ impl Checks {
         let scroll = focus.saturating_sub(inner) as u16;
         f.render_widget(Clear, area);
         f.render_widget(
-            Paragraph::new(lines).scroll((scroll, 0)).block(Block::bordered().title("checks")),
+            Paragraph::new(lines).wrap(Wrap { trim: false }).scroll((scroll, 0)).block(Block::bordered().title("checks")),
             area,
         );
     }
@@ -153,9 +168,10 @@ mod tests {
             Outcome::Add { name: "old api".into(), kind: "http", target: "https://a.example/health".into() }
         );
         assert!(matches!(parse("db tellus:5432"), Some(Outcome::Add { kind: "tcp", .. })));
+        assert!(matches!(parse("nightly backup 25h"), Some(Outcome::Add { kind: "job", .. })));
         assert!(parse("onlyoneword").is_none());
         let id = Uuid::from_u128(7);
-        c.set(vec![CheckView { id, name: "x".into(), target: "h:1".into(), result: None }]);
+        c.set(vec![CheckView { id, name: "x".into(), target: "h:1".into(), token: None, result: None }]);
         assert_eq!(c.key(KeyCode::Char('d')), Outcome::Stay);
         c.key(KeyCode::Down);
         assert_eq!(c.key(KeyCode::Char('d')), Outcome::Stay);
