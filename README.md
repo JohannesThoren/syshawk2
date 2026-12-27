@@ -97,10 +97,10 @@ machine, `http://<host>:8088` needs `HOST_BIND` set).
    reverse proxy connect to the server's LAN or bridge address, set
    `HOST_BIND` to that address, or point the probes at the HTTPS proxy URL.
 3. Update the server and dashboard, then check that snapshots still arrive.
-4. On each monitored machine, pull the repo and rerun `install-probe.sh`
-   with the URL and token from `/opt/shawk/probe.toml` (and your interval, if
-   changed; the script rewrites that file). Do this soon: old probes keep
-   sending their token to the removed control URL until upgraded.
+4. On each monitored machine, pull the repo and run
+   `sudo ./deploy/install-probe.sh` with no arguments; it rebuilds the probe
+   and keeps the existing config. Do this soon: old probes keep sending their
+   token to the removed control URL until upgraded.
 5. Remove any sudo rights you gave the `shawk` user for the terminal.
 
 ## Security settings
@@ -170,7 +170,8 @@ sudo ./deploy/install-probe.sh https://your-shawk-server <token-from-step-3>
 This builds `shawk-probe` from source (installing Rust via rustup first
 if it's not already present), creates a dedicated `shawk` system user,
 installs the binary and config to `/opt/shawk`, and enables + starts it
-as a systemd service.
+as a systemd service, so it also starts at boot. To upgrade later, pull and
+run `sudo ./deploy/install-probe.sh` without arguments.
 
 ```bash
 systemctl status shawk-probe    # check it's running
