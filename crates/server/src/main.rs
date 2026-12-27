@@ -58,11 +58,6 @@ async fn main() -> anyhow::Result<()> {
     let public = Router::new()
         .route("/api/ingest", post(routes::ingest::ingest))
         .route("/api/probes", post(routes::probes::register))
-        .route("/api/probe/control", get(routes::terminal::probe_control))
-        .route(
-            "/api/probe/terminal-connect",
-            get(routes::terminal::probe_terminal_connect),
-        )
         .route("/api/auth/login", post(routes::auth::login))
         .route("/api/auth/logout", post(routes::auth::logout))
         .route("/api/auth/me", get(routes::auth::me))
@@ -72,7 +67,6 @@ async fn main() -> anyhow::Result<()> {
     let protected = Router::new()
         .route("/api/probes", get(routes::probes::list))
         .route("/api/probes/:id/history", get(routes::probes::history))
-        .route("/api/probes/:id/terminal", get(routes::terminal::dashboard_terminal))
         .route("/api/ws", get(routes::ws::ws_handler))
         .route_layer(from_fn_with_state(state.clone(), middleware::require_session));
 

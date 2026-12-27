@@ -9,7 +9,7 @@ use axum_extra::extract::CookieJar;
 use std::sync::Arc;
 
 /// Gates dashboard-facing routes behind a valid session cookie. Probe-facing
-/// routes (ingest, control, terminal handoff) use their own bearer-token
+/// routes (ingest, registration) use their own bearer-token
 /// auth and never pass through this layer.
 pub async fn require_session(
     State(state): State<Arc<AppState>>,

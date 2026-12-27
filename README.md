@@ -2,36 +2,26 @@
 
 A spiritual successor to [syshawk](https://github.com/JohannesThoren/syshawk):
 a probe + server + dashboard for monitoring your own servers, with a
-remote terminal and dashboard login gated by a host Linux group.
+dashboard login gated by a host Linux group.
 
 ## Components
 
 - `crates/common` — shared Rust types for probe<->server communication.
 - `crates/probe` — collects host metrics (CPU, RAM, disk, network, top
-  processes) and pushes them to the server over HTTPS. Also holds a
-  persistent control WebSocket back to the server so it can open an
-  interactive shell (PTY) on request. Runs as a systemd service on each
-  monitored machine.
+  processes) and pushes them to the server over HTTPS. Runs as a systemd
+  service on each monitored machine.
 - `crates/server` — receives snapshots, stores them in Postgres/TimescaleDB,
   detects when a probe goes silent, authenticates dashboard logins against
-  host Linux accounts (PAM) gated by group membership, relays terminal
-  sessions between the dashboard and a probe, and serves a REST + WebSocket
-  API.
+  host Linux accounts (PAM) gated by group membership, and serves a
+  REST + WebSocket API.
 - `dashboard/` — Next.js dashboard: login screen, live server list,
-  per-server metrics with sparkline history, top-processes table, and an
-  in-browser terminal (xterm.js) per server.
+  per-server metrics with sparkline history and a top-processes table.
 
 ## Why push, not poll
 
 Probes push snapshots to the server rather than the server polling them.
 Monitored machines only need outbound HTTPS - no inbound ports to open.
 A missed heartbeat (no snapshot for 30s) marks a probe offline.
-
-The remote terminal follows the same push model: the probe holds one
-persistent outbound control connection to the server. To open a terminal,
-the server tells the probe (over that existing connection) to dial back
-with a dedicated PTY socket, which the server then relays byte-for-byte to
-the dashboard. The monitored machine never accepts an inbound connection.
 
 ## Dashboard access control
 
@@ -67,29 +57,6 @@ docker compose restart server
 Sessions are in-memory and cookie-based (12h expiry); restarting
 `shawk-server` logs everyone out.
 
-## Remote terminal
-
-Each online server gets an "Open terminal" button in the dashboard,
-opening a real shell (`/bin/bash` by default, configurable - see below)
-on that machine via the probe's PTY relay. Terminal access goes through
-the same session-cookie auth as the rest of the dashboard - if you can
-see the server, you can open a shell on it. There's currently no separate
-per-server permission tier; anyone in the `syshawk` group can shell into
-any monitored machine.
-
-**This shell has the same filesystem and privilege visibility as any
-other process running as the `shawk` user** - `deploy/shawk-probe.service`
-deliberately does not apply systemd sandboxing (`ProtectSystem=strict`,
-`NoNewPrivileges=true`, etc.) to the probe, because any such restriction
-on the probe's own unit is inherited by every shell it spawns. A
-sandboxed probe means a sandboxed terminal - e.g. a read-only root
-filesystem, or `sudo` silently failing to elevate - even though the real
-system isn't actually locked down that way. If you want to run privileged
-commands (`sudo systemctl restart ...`) from the terminal, you'll need to
-explicitly grant the `shawk` user sudo rights yourself (e.g. via
-`visudo`) - that's a deliberate decision `install-probe.sh` leaves to you
-rather than making for you.
-
 ## Running it with Docker Compose
 
 This is the easiest way to run the server + dashboard together, and is
@@ -107,7 +74,7 @@ docker compose up -d --build
 
 This starts three containers: `db` (Postgres + TimescaleDB, migrations
 run automatically), `server`, and `dashboard`. The dashboard is on
-`:3000`, the API on `:8080` (both bound to `127.0.0.1` by default - put
+`:3030`, the API on `:8088` (both bound to `127.0.0.1` by default - put
 your reverse proxy in front for real access).
 
 **Dashboard login requires the `server` container to read the host's
@@ -119,7 +86,15 @@ mapping (root, or rootless Docker configured accordingly) - same
 constraint as running `shawk-server` directly, just via a bind mount
 instead of `SupplementaryGroups=`.
 
-Register a probe the same way as below, against `http://<host>:8080`.
+Register a probe the same way as below, against `http://<host>:8088`.
+
+## Upgrading from a version with the remote terminal
+
+Update the server and dashboard first; old probes keep reporting. Then, on
+each monitored machine, pull the repo and rerun `install-probe.sh` with the
+URL and token found in `/opt/shawk/probe.toml`, and restart the service
+(`sudo systemctl restart shawk-probe`). Remove any sudo rights you gave the
+`shawk` user for the terminal.
 
 ## Running it without Docker
 
@@ -177,21 +152,6 @@ journalctl -u shawk-probe -f    # watch its logs
 Repeat on every server you want to monitor - each one needs its own
 probe registered (step 3) with its own token.
 
-**Remote terminal shell:** by default the probe starts `/bin/bash` for
-terminal sessions, regardless of the service account's own login shell.
-This is intentional - `install-probe.sh` creates the `shawk` account with
-`/usr/sbin/nologin` as a security precaution (it shouldn't be a normal
-login account), but systemd still sets `$SHELL` and `$HOME` for the
-service from that account's passwd entry, and both would otherwise break
-an interactive shell (nologin can't run one; a `--no-create-home` account
-has no `$HOME` directory to start in, which crashes the PTY spawn
-entirely). The probe explicitly overrides both rather than trusting them.
-If you want a different shell, set it in `probe.toml`:
-
-```toml
-shell = "/usr/bin/fish"
-```
-
 For local dev/testing without installing anything system-wide, you can
 also just run it directly:
 
@@ -226,7 +186,4 @@ Log in with any account on the server's host that's a member of the
 
 - Alerting (thresholds, notifications) — the dashboard colors metrics by
   severity; nothing pages you yet.
-- Per-server terminal permissions — currently any `syshawk` member can
-  open a shell on any monitored server.
-- Terminal session audit log (who opened a shell on what, when).
 - Admin UI for registering probes (it's a raw curl call right now).

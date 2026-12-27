@@ -123,24 +123,3 @@ pub enum WsEvent {
     Snapshot { probe_id: Uuid, snapshot: Snapshot },
     StatusChanged { probe_id: Uuid, status: ProbeStatus },
 }
-
-/// Sent server->probe over the probe's persistent control connection to ask
-/// it to open a dedicated terminal socket for an interactive shell session.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ProbeControlMsg {
-    OpenTerminal {
-        session_id: Uuid,
-        cols: u16,
-        rows: u16,
-    },
-}
-
-/// A control frame sent on an already-open terminal socket (in either
-/// direction) to resize the PTY. Raw PTY bytes travel as Binary websocket
-/// frames on the same socket and are never wrapped in this type.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum TerminalControlMsg {
-    Resize { cols: u16, rows: u16 },
-}

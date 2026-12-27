@@ -1,7 +1,5 @@
 mod collector;
 mod config;
-mod control;
-mod terminal;
 
 use collector::Collector;
 use config::ProbeConfig;
@@ -22,18 +20,10 @@ async fn main() -> anyhow::Result<()> {
     let cfg = ProbeConfig::load(&config_path)?;
     info!(server = %cfg.server_url, interval = cfg.interval_secs, "shawk-probe starting");
 
-    let ws_base = cfg
-        .server_url
-        .replacen("https://", "wss://", 1)
-        .replacen("http://", "ws://", 1);
-
-    tokio::spawn(control::run(ws_base, cfg.token.clone(), cfg.shell.clone()));
-
     run_metrics_loop(cfg).await
 }
 
 async fn run_metrics_loop(cfg: ProbeConfig) -> anyhow::Result<()> {
-
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))
         .build()?;

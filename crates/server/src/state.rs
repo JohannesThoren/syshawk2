@@ -1,10 +1,7 @@
 use crate::session::SessionStore;
 use shawk_common::WsEvent;
 use sqlx::PgPool;
-use std::collections::HashMap;
-use std::sync::RwLock;
-use tokio::sync::{broadcast, mpsc, oneshot};
-use uuid::Uuid;
+use tokio::sync::broadcast;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -15,12 +12,6 @@ pub struct AppState {
     pub sessions: std::sync::Arc<SessionStore>,
     /// Host group whose members may log into the dashboard.
     pub required_group: String,
-    /// Open control channels to currently-connected probes, keyed by probe id.
-    pub probe_control: std::sync::Arc<RwLock<HashMap<Uuid, mpsc::UnboundedSender<String>>>>,
-    /// Pending terminal handoffs: a dashboard session waiting for the probe
-    /// to dial back in with the matching terminal socket.
-    pub terminal_waiters:
-        std::sync::Arc<RwLock<HashMap<Uuid, oneshot::Sender<axum::extract::ws::WebSocket>>>>,
 }
 
 impl AppState {
@@ -32,8 +23,6 @@ impl AppState {
             admin_token,
             sessions: std::sync::Arc::new(SessionStore::new()),
             required_group,
-            probe_control: std::sync::Arc::new(RwLock::new(HashMap::new())),
-            terminal_waiters: std::sync::Arc::new(RwLock::new(HashMap::new())),
         }
     }
 }

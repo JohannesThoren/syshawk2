@@ -6,21 +6,18 @@ import { fetchHistory, formatBytes, formatUptime, timeAgo } from "@/lib/api";
 import { StatusDot } from "./StatusDot";
 import { MetricCard } from "./MetricCard";
 import { ProcessTable } from "./ProcessTable";
-import { Terminal } from "./Terminal";
 import { MetricDetailModal, MetricKind } from "./MetricDetailModal";
 
 const HISTORY_WINDOW = 120;
 
 export function ServerDetail({ probe }: { probe: ProbeSummary }) {
   const [history, setHistory] = useState<Snapshot[]>([]);
-  const [terminalOpen, setTerminalOpen] = useState(false);
   const [openMetric, setOpenMetric] = useState<MetricKind | null>(null);
   const lastTimestamp = useRef<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
     setHistory([]);
-    setTerminalOpen(false);
     setOpenMetric(null);
     lastTimestamp.current = null;
     fetchHistory(probe.id)
@@ -113,14 +110,6 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
         </div>
       </div>
 
-      <button
-        onClick={() => setTerminalOpen(true)}
-        disabled={probe.status !== "online"}
-        className="text-sm px-3 py-1.5 rounded-md border border-[var(--border)] bg-[var(--surface)] hover:bg-[var(--surface-raised)] disabled:opacity-40 disabled:cursor-not-allowed font-mono"
-      >
-        &gt;_ Open terminal
-      </button>
-
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard
           label="CPU"
@@ -199,9 +188,6 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
         </div>
       </div>
 
-      {terminalOpen && (
-        <Terminal probeId={probe.id} onClose={() => setTerminalOpen(false)} />
-      )}
     </div>
   );
 }
