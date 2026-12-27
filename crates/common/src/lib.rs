@@ -91,6 +91,9 @@ pub struct ProbeSummary {
     pub status: ProbeStatus,
     pub last_seen: Option<DateTime<Utc>>,
     pub latest: Option<Snapshot>,
+    /// Set while its alarms are silenced.
+    #[serde(default)]
+    pub silenced_until: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

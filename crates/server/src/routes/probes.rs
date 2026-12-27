@@ -12,6 +12,14 @@ use shawk_common::{
 use std::sync::Arc;
 use uuid::Uuid;
 
+fn clean_name(name: &str) -> Result<&str, StatusCode> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(name)
+}
+
 fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode> {
     let provided = headers
         .get("x-admin-token")
@@ -55,10 +63,7 @@ pub async fn register_from_dashboard(
 }
 
 async fn create(state: &AppState, name: &str) -> Result<Json<RegisterProbeResponse>, StatusCode> {
-    let name = name.trim();
-    if name.is_empty() || name.len() > 64 {
-        return Err(StatusCode::BAD_REQUEST);
-    }
+    let name = clean_name(name)?;
 
     let (token, token_hash) = auth::generate_token();
     let row = db::create_probe(&state.pool, name, &token_hash)
@@ -80,6 +85,18 @@ pub async fn remove(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, StatusCode> {
     require_admin(&state, &headers)?;
+    delete(&state, id).await
+}
+
+/// The same from the dashboard: mounted behind the session check.
+pub async fn remove_from_dashboard(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    delete(&state, id).await
+}
+
+async fn delete(state: &AppState, id: Uuid) -> Result<StatusCode, StatusCode> {
     if db::delete_probe(&state.pool, id).await.map_err(internal_error)? {
         tracing::info!(%id, "probe removed");
         Ok(StatusCode::NO_CONTENT)
@@ -88,11 +105,49 @@ pub async fn remove(
     }
 }
 
+pub async fn rename(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<RegisterProbeRequest>,
+) -> Result<StatusCode, StatusCode> {
+    let name = clean_name(&req.name)?;
+    if db::rename_probe(&state.pool, id, name).await.map_err(internal_error)? {
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
+}
+
+#[derive(serde::Deserialize)]
+pub struct SilenceRequest {
+    /// 0 ends the silence.
+    minutes: u32,
+}
+
+pub async fn silence(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<SilenceRequest>,
+) -> Result<StatusCode, StatusCode> {
+    // A week at most, so that a forgotten silence ends by itself.
+    if req.minutes > 7 * 24 * 60 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let until = (req.minutes > 0).then(|| Utc::now() + chrono::Duration::minutes(req.minutes.into()));
+    match db::set_silence(&state.pool, id, until).await {
+        Ok(()) => Ok(StatusCode::NO_CONTENT),
+        // No such server.
+        Err(sqlx::Error::Database(e)) if e.is_foreign_key_violation() => Err(StatusCode::NOT_FOUND),
+        Err(e) => Err(internal_error(e)),
+    }
+}
+
 pub async fn list(
     State(state): State<Arc<AppState>>,
 ) -> Result<Json<Vec<ProbeSummary>>, StatusCode> {
     let rows = db::list_probes(&state.pool).await.map_err(internal_error)?;
     let mut out = Vec::with_capacity(rows.len());
+    let silences = db::silences(&state.pool).await.map_err(internal_error)?;
 
     for row in rows {
         let latest_row = db::latest_snapshot(&state.pool, row.id)
@@ -109,6 +164,7 @@ pub async fn list(
             status: status_from_last_seen(row.last_seen),
             last_seen: row.last_seen,
             latest,
+            silenced_until: silences.get(&row.id).copied(),
         });
     }
 

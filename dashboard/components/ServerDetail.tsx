@@ -5,6 +5,7 @@ import { ProbeSummary, Snapshot } from "@/lib/types";
 import { fetchHistory, formatBytes, formatUptime, timeAgo, TrendRange } from "@/lib/api";
 import { TrendView } from "./TrendView";
 import { StatusBadge } from "./StatusBadge";
+import { ServerActions } from "./ServerActions";
 import { DiskList } from "./DiskList";
 import { severityColor } from "@/lib/severity";
 import { useGraphSettings } from "@/lib/useGraphSettings";
@@ -58,6 +59,7 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
             ? "Waiting for this probe to check in for the first time."
             : "No data available yet."}
         </p>
+        <ServerActions probe={probe} />
       </div>
     );
   }
@@ -115,6 +117,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           <div>updated {timeAgo(latest.timestamp)}</div>
         </div>
       </div>
+
+      <ServerActions key={probe.id} probe={probe} />
 
       <section className="space-y-3">
         <div className="flex flex-wrap items-center justify-end gap-4">

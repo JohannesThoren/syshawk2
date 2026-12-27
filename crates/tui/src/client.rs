@@ -86,6 +86,19 @@ impl Client {
         self.get("/api/alerts/history").await
     }
 
+    /// 0 minutes ends the silence.
+    pub async fn silence(&self, id: Uuid, minutes: u32) -> Result<()> {
+        let res = self
+            .http
+            .put(format!("{}/api/dashboard/probes/{id}/silence", self.base))
+            .header(header::COOKIE, &self.cookie)
+            .json(&serde_json::json!({ "minutes": minutes }))
+            .send()
+            .await?;
+        anyhow::ensure!(res.status().is_success(), "could not silence: {}", res.status());
+        Ok(())
+    }
+
     pub async fn alerts(&self) -> Result<AlertConfig> {
         self.get("/api/alerts").await
     }

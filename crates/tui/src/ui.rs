@@ -35,7 +35,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let [side, main] = Layout::horizontal([Constraint::Length(24), Constraint::Min(0)]).areas(body);
     probe_list(f, side, app);
     detail(f, main, app);
-    let hint = Line::from(" ↑/↓ select · t history · g alarms · l log · q quit");
+    let hint = Line::from(" ↑/↓ select · t history · g alarms · l log · s silence · q quit");
     let line = match &app.error {
         Some(e) => Line::styled(format!(" {e} · q quit"), Style::new().fg(Color::Red)),
         None => hint.style(Style::new().add_modifier(Modifier::DIM)),
@@ -53,6 +53,7 @@ fn probe_list(f: &mut Frame, area: Rect, app: &App) {
         ListItem::new(Line::from(vec![
             Span::styled(format!("{mark} "), Style::new().fg(color)),
             Span::raw(p.name.clone()),
+            Span::styled(if p.silenced_until.is_some() { " (tyst)" } else { "" }, Style::new().fg(Color::Yellow)),
         ]))
     });
     let list = List::new(items)

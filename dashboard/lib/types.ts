@@ -64,6 +64,7 @@ export interface ProbeSummary {
   status: ProbeStatus;
   last_seen: string | null;
   latest: Snapshot | null;
+  silenced_until?: string | null;
 }
 
 export type WsEvent =

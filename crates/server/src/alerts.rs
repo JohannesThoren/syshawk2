@@ -56,6 +56,8 @@ pub struct Observation {
     pub readings: Vec<(Target, String, f64)>,
     /// Running process names; empty means unknown.
     pub processes: Vec<String>,
+    /// Under maintenance: nothing is judged or said.
+    pub silenced: bool,
 }
 
 /// One thing that happened: a line in a mail and an entry in the webhook.
@@ -183,6 +185,14 @@ impl Engine {
             // A probe that has never reported is not broken, just not installed.
             let Some(last_seen) = o.last_seen else { continue };
             let state = self.probes.entry(o.id).or_default();
+            if o.silenced {
+                // What is still wrong afterwards is timed again from then.
+                for c in state.conditions.values_mut() {
+                    c.warning.since = None;
+                    c.critical.since = None;
+                }
+                continue;
+            }
             let fresh = (now - last_seen).num_seconds() <= OFFLINE_THRESHOLD_SECS;
             let to = settings.recipients(Some(o.id));
             let mut say = |target: &Target, level: u8, reminder, mail, numbers: (Option<f64>, Option<f64>), line: String| {
@@ -449,6 +459,7 @@ pub fn default_settings(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<
 
 async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
     let mut out = Vec::new();
+    let silences = db::silences(&state.pool).await?;
     for row in db::list_probes(&state.pool).await? {
         let latest = db::latest_snapshot(&state.pool, row.id).await?;
         let live = state.live.read().unwrap().get(&row.id).cloned();
@@ -460,6 +471,7 @@ async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
                 .and_then(|r| r.into_snapshot().ok())
                 .map_or_else(Vec::new, |s| readings(&s, live.as_ref())),
             processes: live.map(|l| l.processes).unwrap_or_default(),
+            silenced: silences.contains_key(&row.id),
         });
     }
     Ok(out)
@@ -594,6 +606,7 @@ mod tests {
                 (Target::Mount("/".into()), "disk /".into(), disk),
             ],
             processes: Vec::new(),
+            silenced: false,
         }
     }
 
@@ -647,6 +660,16 @@ mod tests {
         e.1.set(Some(id), &Target::Mount("/".into()), Rule::new(50.0, 0));
         assert_eq!(e.tick(at(0), &[obs(0, 99.0, 60.0)]), ["LARM tellus: disk / 60% (gräns 50%)"]);
         assert!(e.tick(at(10), &[obs(10, 99.0, 60.0)]).is_empty(), "cpu alarm is off");
+    }
+
+    #[test]
+    fn a_silenced_server_says_nothing_until_the_silence_ends() {
+        let mut e = Harness::new(0);
+        e.1.defaults.cpu.after_secs = 0;
+        let quiet = |t| Observation { silenced: true, ..obs(t, 99.0, 1.0) };
+        assert!(e.tick(at(0), &[quiet(0)]).is_empty());
+        assert!(e.tick(at(1000), &[quiet(0)]).is_empty(), "offline is silenced too");
+        assert_eq!(e.tick(at(1010), &[obs(1010, 99.0, 1.0)]), ["LARM tellus: cpu 99% (gräns 90%)"]);
     }
 
     #[test]

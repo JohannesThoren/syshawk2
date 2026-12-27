@@ -191,3 +191,18 @@ export async function fetchAlarmHistory(): Promise<AlarmEvent[]> {
   if (!res.ok) throw new Error(`Couldn't load the alarm history (${res.status}).`);
   return res.json();
 }
+
+async function changeProbe(path: string, method: string, body?: unknown): Promise<void> {
+  const res = await fetch(`${API_URL}/api/dashboard/probes/${path}`, {
+    method,
+    credentials: "include",
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 400) throw new Error("Use a name of 1 to 64 characters.");
+  if (!res.ok) throw new Error(`That didn't work (${res.status}).`);
+}
+
+export const renameProbe = (id: string, name: string) => changeProbe(id, "PATCH", { name });
+export const removeProbe = (id: string) => changeProbe(id, "DELETE");
+export const silenceProbe = (id: string, minutes: number) => changeProbe(`${id}/silence`, "PUT", { minutes });

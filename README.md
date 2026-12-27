@@ -48,6 +48,15 @@ everyone out.
 account as above. `DASHBOARD_GROUP` in `.env` is no longer used, and the server
 no longer reads `/etc/shadow`.
 
+## Day to day
+
+- **Log**: the alarm history, kept for 90 days (`l` in the terminal dashboard).
+  Active alarms are reported, and logged, again after a server restart.
+- **Silence**: switches one server's alarms off for 1, 4 or 24 hours. What is
+  still wrong afterwards alarms then (`s` in the terminal dashboard, one hour).
+- **Rename** and **Remove**: on the server's page. Removing deletes its
+  measurements and stops its key from working.
+
 ## Running it with Docker Compose
 
 This is the easiest way to run the server + dashboard together, and is

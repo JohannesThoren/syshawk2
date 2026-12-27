@@ -14,7 +14,7 @@ mod users;
 use axum::{
     http::Method,
     middleware::from_fn_with_state,
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
     Router,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -118,6 +118,11 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/alerts/history", get(routes::alerts::history))
         .route("/api/probes", get(routes::probes::list))
         .route("/api/dashboard/probes", post(routes::probes::register_from_dashboard))
+        .route(
+            "/api/dashboard/probes/:id",
+            delete(routes::probes::remove_from_dashboard).patch(routes::probes::rename),
+        )
+        .route("/api/dashboard/probes/:id/silence", put(routes::probes::silence))
         .route("/api/probes/:id/history", get(routes::probes::history))
         .route("/api/probes/:id/trend", get(routes::probes::trend))
         .route("/api/ws", get(routes::ws::ws_handler))
@@ -130,7 +135,7 @@ async fn main() -> anyhow::Result<()> {
             CorsLayer::new()
                 .allow_origin(AllowOrigin::exact(allowed_origin))
                 .allow_credentials(true)
-                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::OPTIONS])
+                .allow_methods([Method::GET, Method::POST, Method::PUT, Method::PATCH, Method::DELETE, Method::OPTIONS])
                 .allow_headers([axum::http::header::CONTENT_TYPE, axum::http::header::AUTHORIZATION]),
         )
         .layer(TraceLayer::new_for_http())

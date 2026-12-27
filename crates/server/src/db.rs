@@ -325,3 +325,44 @@ pub async fn delete_alarms_before(pool: &PgPool, before: DateTime<Utc>) -> sqlx:
         .await?;
     Ok(())
 }
+
+/// The silences that are still running.
+pub async fn silences(pool: &PgPool) -> sqlx::Result<std::collections::HashMap<Uuid, DateTime<Utc>>> {
+    let rows: Vec<(Uuid, DateTime<Utc>)> =
+        sqlx::query_as("SELECT probe_id, until FROM silences WHERE until > now()")
+            .fetch_all(pool)
+            .await?;
+    Ok(rows.into_iter().collect())
+}
+
+/// `None` ends the silence.
+pub async fn set_silence(pool: &PgPool, probe_id: Uuid, until: Option<DateTime<Utc>>) -> sqlx::Result<()> {
+    match until {
+        Some(until) => {
+            sqlx::query(
+                "INSERT INTO silences (probe_id, until) VALUES ($1, $2)
+                 ON CONFLICT (probe_id) DO UPDATE SET until = $2",
+            )
+            .bind(probe_id)
+            .bind(until)
+            .execute(pool)
+            .await?
+        }
+        None => {
+            sqlx::query("DELETE FROM silences WHERE probe_id = $1")
+                .bind(probe_id)
+                .execute(pool)
+                .await?
+        }
+    };
+    Ok(())
+}
+
+pub async fn rename_probe(pool: &PgPool, probe_id: Uuid, name: &str) -> sqlx::Result<bool> {
+    let result = sqlx::query("UPDATE probes SET name = $2 WHERE id = $1")
+        .bind(probe_id)
+        .bind(name)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}

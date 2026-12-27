@@ -49,6 +49,7 @@ mod fixtures {
             status: if latest.is_some() { ProbeStatus::Online } else { ProbeStatus::Pending },
             last_seen: None,
             latest,
+            silenced_until: None,
         }
     }
 }
@@ -178,6 +179,16 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                     Err(e) => app.error = Some(e.to_string()),
                 },
                 KeyCode::Char('t') => app.next_range(),
+                // One hour, or end a running silence.
+                KeyCode::Char('s') => {
+                    let chosen = app.selected_probe().map(|p| (p.id, p.silenced_until.is_some()));
+                    if let Some((id, silenced)) = chosen {
+                        match client.silence(id, if silenced { 0 } else { 60 }).await {
+                            Ok(()) => next_refresh = Instant::now(),
+                            Err(e) => app.error = Some(e.to_string()),
+                        }
+                    }
+                }
                 KeyCode::Char('l') => match client.alarm_history().await {
                     Ok(events) => history = Some((events, 0)),
                     Err(e) => app.error = Some(e.to_string()),

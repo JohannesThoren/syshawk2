@@ -47,7 +47,7 @@ function Dashboard({
   const closeAdding = useCallback(() => setAdding(false), []);
 
   useEffect(() => {
-    if (!selectedId && probes.length > 0) {
+    if (probes.length > 0 && !probes.some((p) => p.id === selectedId)) {
       setSelectedId(probes[0].id);
     }
   }, [probes, selectedId]);
