@@ -30,6 +30,18 @@ services:
       DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:?set DASHBOARD_ORIGIN in .env}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       RUST_LOG: info
+      ALERT_MAILER_URL: ${ALERT_MAILER_URL:-}
+      ALERT_MAILER_KEY: ${ALERT_MAILER_KEY:-}
+      ALERT_TO: ${ALERT_TO:-}
+      ALERT_FROM: ${ALERT_FROM:-}
+      ALERT_CPU_PCT: ${ALERT_CPU_PCT:-}
+      ALERT_MEM_PCT: ${ALERT_MEM_PCT:-}
+      ALERT_DISK_PCT: ${ALERT_DISK_PCT:-}
+      ALERT_AFTER_SECS: ${ALERT_AFTER_SECS:-}
+      ALERT_OFFLINE_SECS: ${ALERT_OFFLINE_SECS:-}
+    # Lets the server reach a mailer published on this same host.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${HOST_BIND:-127.0.0.1}:8088:8080"
     # Dashboard login authenticates against the HOST's Linux accounts, so

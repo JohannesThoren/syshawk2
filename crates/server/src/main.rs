@@ -1,3 +1,4 @@
+mod alerts;
 mod auth;
 mod db;
 mod login_limit;
@@ -72,6 +73,12 @@ async fn main() -> anyhow::Result<()> {
     info!(group = %required_group, "dashboard access restricted to this host group");
 
     tokio::spawn(offline_sweep::run(state.clone()));
+    match alerts::config(|k| std::env::var(k).ok())? {
+        Some((mailer, rules)) => {
+            tokio::spawn(alerts::run(state.clone(), mailer, rules));
+        }
+        None => info!("ALERT_MAILER_URL is unset - mail alarms are off"),
+    }
 
     // Routes with their own auth (probe bearer tokens, or the admin
     // shared secret) - never gated by the dashboard session cookie.

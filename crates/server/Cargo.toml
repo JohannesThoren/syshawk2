@@ -23,6 +23,7 @@ pam = "0.8"
 uzers = "0.12"
 axum-extra = { version = "0.9", features = ["cookie"] }
 time = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 
 [dev-dependencies]
 futures-util = "0.3"

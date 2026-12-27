@@ -228,8 +228,18 @@ clear text. From another machine without HTTPS, use an SSH tunnel:
 
 Keys: up/down or j/k select a probe, q quits.
 
+## Mail alarms
+
+The server mails through [lgjt mailer](https://github.com/JohannesThoren/lgjt-mailer)
+when a probe goes offline, or CPU, memory or a disk stays over its limit, and
+again when it recovers. Create an API key under `/nycklar` in the mailer, set
+`ALERT_MAILER_URL`, `ALERT_MAILER_KEY` and `ALERT_TO` in `.env` (see
+`.env.example` for the limits), then `docker compose up -d --build`.
+
+To try it, stop one probe: the mail should arrive after about two minutes.
+Active alarms are kept in memory, so after a server restart a problem that is
+still there is mailed again.
+
 ## Not yet built
 
-- Alerting (thresholds, notifications) — the dashboard colors metrics by
-  severity; nothing pages you yet.
 - Admin UI for registering probes (it's a raw curl call right now).
