@@ -35,7 +35,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     let [side, main] = Layout::horizontal([Constraint::Length(24), Constraint::Min(0)]).areas(body);
     probe_list(f, side, app);
     detail(f, main, app);
-    let hint = Line::from(" ↑/↓ or j/k select · g alarm limits · q quit");
+    let hint = Line::from(" ↑/↓ or j/k select · g alarms · q quit");
     let line = match &app.error {
         Some(e) => Line::styled(format!(" {e} · q quit"), Style::new().fg(Color::Red)),
         None => hint.style(Style::new().add_modifier(Modifier::DIM)),

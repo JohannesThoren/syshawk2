@@ -1,7 +1,7 @@
 use crate::{login_limit::LoginLimiter, session::SessionStore};
 use axum::http::HeaderValue;
 use std::net::IpAddr;
-use shawk_common::{AlertLimits, WsEvent};
+use shawk_common::{AlertSettings, WsEvent};
 use sqlx::PgPool;
 use tokio::sync::broadcast;
 
@@ -18,8 +18,8 @@ pub struct AppState {
     pub allowed_origin: HeaderValue,
     pub login_limiter: std::sync::Arc<LoginLimiter>,
     pub trusted_proxies: Vec<IpAddr>,
-    /// Current alarm limits; the alarm task reads them on every check.
-    pub alert_limits: std::sync::Arc<std::sync::RwLock<AlertLimits>>,
+    /// Current alarm settings; the alarm task reads them on every check.
+    pub alert_settings: std::sync::Arc<std::sync::RwLock<AlertSettings>>,
     pub mail_enabled: bool,
 }
 
@@ -41,7 +41,7 @@ impl AppState {
             allowed_origin,
             login_limiter: Default::default(),
             trusted_proxies,
-            alert_limits: Default::default(),
+            alert_settings: Default::default(),
             mail_enabled: false,
         }
     }

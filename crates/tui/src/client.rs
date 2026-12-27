@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use reqwest::{header, StatusCode, Url};
-use shawk_common::{AlertConfig, AlertLimits, ProbeSummary, Snapshot};
+use shawk_common::{AlertConfig, AlertSettings, ProbeSummary, Snapshot};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -82,12 +82,12 @@ impl Client {
         self.get("/api/alerts").await
     }
 
-    pub async fn save_alerts(&self, limits: &AlertLimits) -> Result<()> {
+    pub async fn save_alerts(&self, settings: &AlertSettings) -> Result<()> {
         let res = self
             .http
             .put(format!("{}/api/alerts", self.base))
             .header(header::COOKIE, &self.cookie)
-            .json(limits)
+            .json(settings)
             .send()
             .await?;
         if res.status() == StatusCode::UNAUTHORIZED {

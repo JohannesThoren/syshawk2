@@ -1,7 +1,7 @@
 use anyhow::Context;
 use app::App;
 use client::Client;
-use limits::{Editor, Outcome};
+use limits::{Editor, Outcome, Server};
 use ratatui::{
     crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     DefaultTerminal,
@@ -125,7 +125,7 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                 match open.key(key.code) {
                     Outcome::Editing => {}
                     Outcome::Cancel => editor = None,
-                    Outcome::Save => match client.save_alerts(&open.config.limits).await {
+                    Outcome::Save => match client.save_alerts(&open.config.settings).await {
                         Ok(()) => editor = None,
                         Err(e) => open.error = Some(e.to_string()),
                     },
@@ -135,7 +135,9 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
                 KeyCode::Char('g') => match client.alerts().await {
-                    Ok(config) => editor = Some(Editor::new(config)),
+                    Ok(config) => {
+                        editor = Some(Editor::new(config, app.probes.iter().map(Server::from).collect()))
+                    }
                     Err(e) => app.error = Some(e.to_string()),
                 },
                 KeyCode::Up | KeyCode::Char('k') => app.select(-1),

@@ -62,7 +62,7 @@ function Dashboard({
         <button onClick={() => setShowAlerts(true)} className="btn">Alarms</button>
         <button onClick={onLogout} className="btn">Sign out</button>
       </header>
-      {showAlerts && <AlertSettings onClose={closeAlerts} />}
+      {showAlerts && <AlertSettings probes={probes} onClose={closeAlerts} />}
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className="max-h-56 shrink-0 overflow-y-auto border-b border-line md:max-h-none md:w-72 md:border-r md:border-b-0">

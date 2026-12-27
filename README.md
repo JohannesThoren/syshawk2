@@ -226,7 +226,7 @@ Plain HTTP is refused for other hosts because it would send your password in
 clear text. From another machine without HTTPS, use an SSH tunnel:
 `ssh -L 8088:localhost:8088 server`, then point it at `http://localhost:8088`.
 
-Keys: up/down or j/k select a probe, g edits the alarm limits, q quits.
+Keys: up/down or j/k select a probe, g edits the alarms, q quits.
 
 ## Mail alarms
 
@@ -236,9 +236,11 @@ again when it recovers. Create an API key under `/nycklar` in the mailer, set
 `ALERT_MAILER_URL`, `ALERT_MAILER_KEY` and `ALERT_TO` in `.env` (see
 `.env.example` for the limits), then `docker compose up -d --build`.
 
-The limits can be changed with **Alarms** in the web dashboard or `g` in
-`shawk-tui`. They apply to all probes and take effect at once. The `ALERT_*`
-limits in `.env` are only used until the first save.
+Alarms are edited with **Alarms** in the web dashboard or `g` in `shawk-tui`.
+CPU, memory, disks and offline each have a default for all servers that can be
+switched off, with its own limit and time. A server can override any of them,
+and each disk can have its own rule. Changes apply at once. The `ALERT_*`
+values in `.env` are only used until the first save.
 
 To try it, stop one probe: the mail should arrive after about two minutes.
 Active alarms are kept in memory, so after a server restart a problem that is

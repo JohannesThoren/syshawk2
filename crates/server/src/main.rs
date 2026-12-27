@@ -65,9 +65,9 @@ async fn main() -> anyhow::Result<()> {
 
     let env = |k: &str| std::env::var(k).ok();
     let mailer = alerts::mailer(env)?;
-    let limits = match db::load_alert_limits(&pool).await? {
+    let settings = match db::load_alert_settings(&pool).await? {
         Some(saved) => saved,
-        None => alerts::default_limits(env)?,
+        None => alerts::default_settings(env)?,
     };
 
     let mut state = AppState::new(
@@ -78,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
         trusted_proxies,
     );
     state.mail_enabled = mailer.is_some();
-    *state.alert_limits.write().unwrap() = limits;
+    *state.alert_settings.write().unwrap() = settings;
     let state = Arc::new(state);
     info!(group = %required_group, "dashboard access restricted to this host group");
 

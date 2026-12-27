@@ -124,54 +124,5 @@ pub enum WsEvent {
     StatusChanged { probe_id: Uuid, status: ProbeStatus },
 }
 
-/// When to raise an alarm. Editable from the web and terminal dashboards.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub struct AlertLimits {
-    pub cpu_pct: f64,
-    pub mem_pct: f64,
-    pub disk_pct: f64,
-    /// How long a value must stay above (or below) its limit before mailing.
-    pub after_secs: i64,
-    /// Silence before a probe is reported offline.
-    pub offline_secs: i64,
-}
-
-impl Default for AlertLimits {
-    fn default() -> Self {
-        Self { cpu_pct: 90.0, mem_pct: 90.0, disk_pct: 90.0, after_secs: 300, offline_secs: 120 }
-    }
-}
-
-impl AlertLimits {
-    pub fn is_valid(&self) -> bool {
-        [self.cpu_pct, self.mem_pct, self.disk_pct]
-            .iter()
-            .all(|p| (1.0..=100.0).contains(p))
-            && (0..=86_400).contains(&self.after_secs)
-            && (OFFLINE_THRESHOLD_SECS..=86_400).contains(&self.offline_secs)
-    }
-}
-
-/// Response of `GET /api/alerts`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AlertConfig {
-    pub limits: AlertLimits,
-    /// False when the server has no mailer configured.
-    pub mail_enabled: bool,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn limits_outside_their_range_are_invalid() {
-        let ok = AlertLimits::default();
-        assert!(ok.is_valid());
-        assert!(!AlertLimits { cpu_pct: 0.0, ..ok }.is_valid());
-        assert!(!AlertLimits { mem_pct: 101.0, ..ok }.is_valid());
-        assert!(!AlertLimits { disk_pct: f64::NAN, ..ok }.is_valid());
-        assert!(!AlertLimits { after_secs: -1, ..ok }.is_valid());
-        assert!(!AlertLimits { offline_secs: 10, ..ok }.is_valid());
-    }
-}
+pub mod alerts;
+pub use alerts::{AlertConfig, AlertSettings, Limits, Overrides, Rule, Target};

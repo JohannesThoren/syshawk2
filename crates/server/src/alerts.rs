@@ -2,7 +2,7 @@
 
 use crate::{db, state::AppState};
 use chrono::{DateTime, Utc};
-use shawk_common::{AlertLimits, Snapshot, OFFLINE_THRESHOLD_SECS};
+use shawk_common::{AlertSettings, Rule, Snapshot, Target, OFFLINE_THRESHOLD_SECS};
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
@@ -14,8 +14,8 @@ pub struct Observation {
     pub id: Uuid,
     pub name: String,
     pub last_seen: Option<DateTime<Utc>>,
-    /// (label, percent, limit)
-    pub readings: Vec<(String, f64, f64)>,
+    /// (what, shown as, percent)
+    pub readings: Vec<(Target, String, f64)>,
 }
 
 #[derive(Default)]
@@ -34,18 +34,22 @@ struct ProbeState {
 /// Turns observations into the lines worth mailing: one when something breaks,
 /// one when it recovers.
 pub struct Engine {
-    rules: AlertLimits,
     /// Silence before this is our own downtime, not the probe's.
     started: DateTime<Utc>,
     probes: HashMap<Uuid, ProbeState>,
 }
 
 impl Engine {
-    pub fn new(rules: AlertLimits, started: DateTime<Utc>) -> Self {
-        Self { rules, started, probes: HashMap::new() }
+    pub fn new(started: DateTime<Utc>) -> Self {
+        Self { started, probes: HashMap::new() }
     }
 
-    pub fn tick(&mut self, now: DateTime<Utc>, observations: &[Observation]) -> Vec<String> {
+    pub fn tick(
+        &mut self,
+        now: DateTime<Utc>,
+        settings: &AlertSettings,
+        observations: &[Observation],
+    ) -> Vec<String> {
         let mut lines = Vec::new();
         self.probes.retain(|id, _| observations.iter().any(|o| o.id == *id));
         for o in observations {
@@ -54,7 +58,12 @@ impl Engine {
             let state = self.probes.entry(o.id).or_default();
             let fresh = (now - last_seen).num_seconds() <= OFFLINE_THRESHOLD_SECS;
 
-            if !state.offline && (now - last_seen.max(self.started)).num_seconds() > self.rules.offline_secs {
+            let offline = settings.rule(Some(o.id), &Target::Offline);
+            if !offline.enabled {
+                state.offline = false;
+            } else if !state.offline
+                && (now - last_seen.max(self.started)).num_seconds() > offline.after_secs
+            {
                 state.offline = true;
                 lines.push(format!("LARM {}: offline", o.name));
             } else if state.offline && fresh {
@@ -67,20 +76,26 @@ impl Engine {
                 state.conditions.values_mut().for_each(|c| c.since = None);
                 continue;
             }
-            for (label, value, limit) in &o.readings {
+            for (target, label, value) in &o.readings {
+                let rule = settings.rule(Some(o.id), target);
+                if !rule.enabled {
+                    // Switched off: forget it, without claiming it recovered.
+                    state.conditions.remove(label);
+                    continue;
+                }
                 let c = state.conditions.entry(label.clone()).or_default();
-                if (value >= limit) == c.active {
+                if (*value >= rule.limit) == c.active {
                     c.since = None;
                     continue;
                 }
                 let since = *c.since.get_or_insert(now);
-                if (now - since).num_seconds() < self.rules.after_secs {
+                if (now - since).num_seconds() < rule.after_secs {
                     continue;
                 }
                 c.active = !c.active;
                 c.since = None;
                 lines.push(if c.active {
-                    format!("LARM {}: {label} {value:.0}% (gräns {limit:.0}%)", o.name)
+                    format!("LARM {}: {label} {value:.0}% (gräns {:.0}%)", o.name, rule.limit)
                 } else {
                     format!("OK {}: {label} {value:.0}%", o.name)
                 });
@@ -90,15 +105,19 @@ impl Engine {
     }
 }
 
-fn readings(s: &Snapshot, rules: &AlertLimits) -> Vec<(String, f64, f64)> {
+fn readings(s: &Snapshot) -> Vec<(Target, String, f64)> {
     let pct = |used: u64, total: u64| if total == 0 { 0.0 } else { used as f64 / total as f64 * 100.0 };
     let mut out = vec![
-        ("cpu".to_string(), s.cpu.global_usage_pct as f64, rules.cpu_pct),
-        ("minne".to_string(), pct(s.memory.used_bytes, s.memory.total_bytes), rules.mem_pct),
+        (Target::Cpu, "cpu".to_string(), s.cpu.global_usage_pct as f64),
+        (Target::Memory, "minne".to_string(), pct(s.memory.used_bytes, s.memory.total_bytes)),
     ];
     for d in s.disks.iter().filter(|d| !d.is_removable) {
         let used = d.total_bytes.saturating_sub(d.available_bytes);
-        out.push((format!("disk {}", d.mount_point), pct(used, d.total_bytes), rules.disk_pct));
+        out.push((
+            Target::Mount(d.mount_point.clone()),
+            format!("disk {}", d.mount_point),
+            pct(used, d.total_bytes),
+        ));
     }
     out
 }
@@ -162,27 +181,26 @@ pub fn mailer(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Mai
     Ok(Some(Mailer { url, key, to, from: setting(&env, "ALERT_FROM") }))
 }
 
-/// Limits from the environment, used until someone saves others in a dashboard.
-pub fn default_limits(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<AlertLimits> {
+/// Settings from the environment, used until someone saves others in a dashboard.
+pub fn default_settings(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<AlertSettings> {
     let number = |k: &str, default: f64| -> anyhow::Result<f64> {
         match setting(&env, k) {
             Some(v) => v.parse().map_err(|_| anyhow::anyhow!("{k} is not a number")),
             None => Ok(default),
         }
     };
-    let d = AlertLimits::default();
-    let limits = AlertLimits {
-        cpu_pct: number("ALERT_CPU_PCT", d.cpu_pct)?,
-        mem_pct: number("ALERT_MEM_PCT", d.mem_pct)?,
-        disk_pct: number("ALERT_DISK_PCT", d.disk_pct)?,
-        after_secs: number("ALERT_AFTER_SECS", d.after_secs as f64)? as i64,
-        offline_secs: number("ALERT_OFFLINE_SECS", d.offline_secs as f64)? as i64,
-    };
-    anyhow::ensure!(limits.is_valid(), "an ALERT_ limit is outside its range");
-    Ok(limits)
+    let mut s = AlertSettings::default();
+    let after = number("ALERT_AFTER_SECS", 300.0)? as i64;
+    let d = &mut s.defaults;
+    d.cpu = Rule::new(number("ALERT_CPU_PCT", 90.0)?, after);
+    d.memory = Rule::new(number("ALERT_MEM_PCT", 90.0)?, after);
+    d.disk = Rule::new(number("ALERT_DISK_PCT", 90.0)?, after);
+    d.offline.after_secs = number("ALERT_OFFLINE_SECS", 120.0)? as i64;
+    anyhow::ensure!(s.is_valid(), "an ALERT_ limit is outside its range");
+    Ok(s)
 }
 
-async fn observe(state: &AppState, rules: &AlertLimits) -> sqlx::Result<Vec<Observation>> {
+async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
     let mut out = Vec::new();
     for row in db::list_probes(&state.pool).await? {
         let latest = db::latest_snapshot(&state.pool, row.id).await?;
@@ -192,7 +210,7 @@ async fn observe(state: &AppState, rules: &AlertLimits) -> sqlx::Result<Vec<Obse
             last_seen: row.last_seen,
             readings: latest
                 .and_then(|r| r.into_snapshot().ok())
-                .map_or_else(Vec::new, |s| readings(&s, rules)),
+                .map_or_else(Vec::new, |s| readings(&s)),
         });
     }
     Ok(out)
@@ -205,14 +223,16 @@ pub async fn run(state: Arc<AppState>, mailer: Mailer) {
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .expect("static client settings");
-    let mut engine = Engine::new(*state.alert_limits.read().unwrap(), Utc::now());
+    let mut engine = Engine::new(Utc::now());
     let mut queue: Vec<String> = Vec::new();
     let mut interval = tokio::time::interval(Duration::from_secs(10));
     loop {
         interval.tick().await;
-        engine.rules = *state.alert_limits.read().unwrap();
-        match observe(&state, &engine.rules).await {
-            Ok(obs) => queue.extend(engine.tick(Utc::now(), &obs)),
+        match observe(&state).await {
+            Ok(obs) => {
+                let settings = state.alert_settings.read().unwrap().clone();
+                queue.extend(engine.tick(Utc::now(), &settings, &obs));
+            }
             Err(e) => tracing::error!(error = %e, "alarm check failed"),
         }
         queue.drain(..queue.len().saturating_sub(MAX_QUEUED));
@@ -237,8 +257,15 @@ mod tests {
         DateTime::from_timestamp(1_800_000_000 + secs, 0).unwrap()
     }
 
-    fn limits() -> AlertLimits {
-        AlertLimits { cpu_pct: 90.0, mem_pct: 90.0, disk_pct: 90.0, after_secs: 300, offline_secs: 120 }
+    struct Harness(Engine, AlertSettings);
+
+    impl Harness {
+        fn new(started: i64) -> Self {
+            Self(Engine::new(at(started)), AlertSettings::default())
+        }
+        fn tick(&mut self, now: DateTime<Utc>, o: &[Observation]) -> Vec<String> {
+            self.0.tick(now, &self.1, o)
+        }
     }
 
     fn obs(last_seen: i64, cpu: f64, disk: f64) -> Observation {
@@ -246,13 +273,16 @@ mod tests {
             id: Uuid::from_u128(1),
             name: "tellus".into(),
             last_seen: Some(at(last_seen)),
-            readings: vec![("cpu".into(), cpu, 90.0), ("disk /".into(), disk, 90.0)],
+            readings: vec![
+                (Target::Cpu, "cpu".into(), cpu),
+                (Target::Mount("/".into()), "disk /".into(), disk),
+            ],
         }
     }
 
     #[test]
     fn a_short_spike_is_not_an_alarm() {
-        let mut e = Engine::new(limits(), at(0));
+        let mut e = Harness::new(0);
         assert!(e.tick(at(0), &[obs(0, 99.0, 10.0)]).is_empty());
         assert!(e.tick(at(200), &[obs(200, 10.0, 10.0)]).is_empty());
         assert!(e.tick(at(400), &[obs(400, 99.0, 10.0)]).is_empty());
@@ -260,7 +290,7 @@ mod tests {
 
     #[test]
     fn alarms_once_when_sustained_and_once_when_cleared() {
-        let mut e = Engine::new(limits(), at(0));
+        let mut e = Harness::new(0);
         e.tick(at(0), &[obs(0, 99.0, 10.0)]);
         let fired = e.tick(at(300), &[obs(300, 95.0, 10.0)]);
         assert_eq!(fired, ["LARM tellus: cpu 95% (gräns 90%)"]);
@@ -271,7 +301,7 @@ mod tests {
 
     #[test]
     fn offline_and_back_again() {
-        let mut e = Engine::new(limits(), at(0));
+        let mut e = Harness::new(0);
         assert!(e.tick(at(100), &[obs(0, 1.0, 1.0)]).is_empty());
         assert_eq!(e.tick(at(121), &[obs(0, 1.0, 1.0)]), ["LARM tellus: offline"]);
         assert!(e.tick(at(200), &[obs(0, 1.0, 1.0)]).is_empty());
@@ -280,16 +310,33 @@ mod tests {
 
     #[test]
     fn a_server_restart_does_not_report_every_probe_offline() {
-        let mut e = Engine::new(limits(), at(10_000));
+        let mut e = Harness::new(10_000);
         assert!(e.tick(at(10_005), &[obs(0, 1.0, 1.0)]).is_empty());
         assert_eq!(e.tick(at(10_121), &[obs(0, 1.0, 1.0)]), ["LARM tellus: offline"]);
     }
 
     #[test]
     fn old_readings_from_an_offline_probe_raise_nothing_else() {
-        let mut e = Engine::new(limits(), at(0));
+        let mut e = Harness::new(0);
         e.tick(at(0), &[obs(0, 99.0, 99.0)]);
         assert_eq!(e.tick(at(600), &[obs(0, 99.0, 99.0)]), ["LARM tellus: offline"]);
+    }
+
+    #[test]
+    fn each_server_and_disk_can_have_its_own_rule() {
+        let id = Uuid::from_u128(1);
+        let mut e = Harness::new(0);
+        e.1.set(Some(id), &Target::Cpu, Rule { enabled: false, limit: 90.0, after_secs: 0 });
+        e.1.set(Some(id), &Target::Mount("/".into()), Rule::new(50.0, 0));
+        assert_eq!(e.tick(at(0), &[obs(0, 99.0, 60.0)]), ["LARM tellus: disk / 60% (gräns 50%)"]);
+        assert!(e.tick(at(10), &[obs(10, 99.0, 60.0)]).is_empty(), "cpu alarm is off");
+    }
+
+    #[test]
+    fn switched_off_offline_alarm_stays_quiet() {
+        let mut e = Harness::new(0);
+        e.1.defaults.offline.enabled = false;
+        assert!(e.tick(at(1000), &[obs(0, 1.0, 1.0)]).is_empty());
     }
 
     #[tokio::test]
@@ -314,7 +361,7 @@ mod tests {
             _ => None,
         };
         let mailer = mailer(env).unwrap().unwrap();
-        assert_eq!(default_limits(env).unwrap(), AlertLimits::default());
+        assert_eq!(default_settings(env).unwrap(), AlertSettings::default());
         mailer.send(&reqwest::Client::new(), &["LARM t: offline".into()]).await.unwrap();
 
         let (auth, body) = rx.recv().await.unwrap();

@@ -94,26 +94,35 @@ export function timeAgo(iso: string | null): string {
   return `${Math.floor(diff / 3600)}h ago`;
 }
 
-export interface AlertLimits {
-  cpu_pct: number;
-  mem_pct: number;
-  disk_pct: number;
+export interface AlertRule {
+  enabled: boolean;
+  limit: number;
   after_secs: number;
-  offline_secs: number;
 }
 
-export async function fetchAlerts(): Promise<{ limits: AlertLimits; mail_enabled: boolean }> {
+export type AlertKind = "cpu" | "memory" | "disk" | "offline";
+
+export interface AlertOverrides extends Partial<Record<AlertKind, AlertRule>> {
+  mounts?: Record<string, AlertRule>;
+}
+
+export interface AlertSettingsData {
+  defaults: Record<AlertKind, AlertRule>;
+  servers: Record<string, AlertOverrides>;
+}
+
+export async function fetchAlerts(): Promise<{ settings: AlertSettingsData; mail_enabled: boolean }> {
   const res = await fetch(`${API_URL}/api/alerts`, { cache: "no-store", credentials: "include" });
-  if (!res.ok) throw new Error(`Couldn't load the limits (${res.status}).`);
+  if (!res.ok) throw new Error(`Couldn't load the alarm settings (${res.status}).`);
   return res.json();
 }
 
-export async function saveAlerts(limits: AlertLimits): Promise<void> {
+export async function saveAlerts(settings: AlertSettingsData): Promise<void> {
   const res = await fetch(`${API_URL}/api/alerts`, {
     method: "PUT",
     credentials: "include",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(limits),
+    body: JSON.stringify(settings),
   });
   if (res.status === 400) throw new Error("A value is outside its allowed range.");
   if (!res.ok) throw new Error(`Couldn't save (${res.status}).`);
