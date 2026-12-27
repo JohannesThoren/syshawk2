@@ -133,12 +133,20 @@ export interface AlertSettingsData {
   servers: Record<string, AlertOverrides>;
   mail: AlertMail;
   webhook: { enabled: boolean };
+  texts?: Record<string, string>;
+}
+
+export interface MessageText {
+  key: string;
+  label: string;
+  default: string;
 }
 
 export async function fetchAlerts(): Promise<{
   settings: AlertSettingsData;
   mail_configured: boolean;
   webhook_configured: boolean;
+  message_texts: MessageText[];
 }> {
   const res = await fetch(`${API_URL}/api/alerts`, { cache: "no-store", credentials: "include" });
   if (!res.ok) throw new Error(`Couldn't load the alarm settings (${res.status}).`);

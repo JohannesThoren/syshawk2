@@ -159,8 +159,31 @@ impl Default for MailSettings {
     }
 }
 
+/// Every message the alarms can send: key, what it is, and the built-in wording.
+/// `{level}` is ALARM, WARNING or OK.
+pub const TEXTS: &[(&str, &str, &str)] = &[
+    ("above", "Limit reached", "{level} {server}: {name} {value}{unit} (limit {limit}{unit})"),
+    ("below", "Back below the limit", "{level} {server}: {name} {value}{unit}"),
+    ("offline", "Server offline", "{level} {server}: offline"),
+    ("online", "Server back", "{level} {server}: back online"),
+    ("stopped", "Watched thing stopped", "{level} {server}: {name} is not running"),
+    ("running", "Watched thing back", "{level} {server}: {name} is running"),
+    ("check_down", "Check failing", "{level} {server}: not responding ({detail})"),
+    ("check_up", "Check back", "{level} {server}: responding again"),
+    ("cert_expiring", "Certificate expiring", "{level} {server}: certificate expires in {days} days"),
+    ("cert_renewed", "Certificate renewed", "{level} {server}: certificate renewed"),
+    ("reminder", "Reminder", "REMINDER {message}"),
+    ("subject", "Mail subject, one event", "syshawk: {message}"),
+    ("subject_many", "Mail subject, several", "syshawk: {count} events"),
+];
+
+const MAX_TEXT_LEN: usize = 200;
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct AlertSettings {
+    /// Own wording, by key in `TEXTS`. Missing keys use the built-in one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub texts: BTreeMap<String, String>,
     pub defaults: Limits,
     #[serde(default)]
     pub servers: BTreeMap<Uuid, Overrides>,
@@ -183,6 +206,48 @@ impl Default for WebhookSettings {
 }
 
 impl AlertSettings {
+    pub fn text(&self, key: &str) -> &str {
+        match self.texts.get(key) {
+            Some(own) => own,
+            None => TEXTS.iter().find(|t| t.0 == key).map_or("", |t| t.2),
+        }
+    }
+
+    /// An empty text, or the built-in one, goes back to the built-in wording.
+    pub fn set_text(&mut self, key: &str, text: &str) {
+        let text = text.trim();
+        if text.is_empty() || TEXTS.iter().any(|t| t.0 == key && t.2 == text) {
+            self.texts.remove(key);
+        } else {
+            self.texts.insert(key.to_string(), text.to_string());
+        }
+    }
+
+    /// Fills in the `{placeholders}`. Unknown ones stay, so a typo is visible;
+    /// what is filled in is never expanded again.
+    pub fn render(&self, key: &str, values: &[(&str, &str)]) -> String {
+        let mut rest = self.text(key);
+        let mut out = String::new();
+        while let Some(open) = rest.find('{') {
+            out.push_str(&rest[..open]);
+            rest = &rest[open..];
+            let found = values.iter().find(|(name, _)| {
+                rest[1..].strip_prefix(*name).is_some_and(|after| after.starts_with('}'))
+            });
+            match found {
+                Some((name, value)) => {
+                    out.push_str(value);
+                    rest = &rest[name.len() + 2..];
+                }
+                None => {
+                    out.push('{');
+                    rest = &rest[1..];
+                }
+            }
+        }
+        out + rest
+    }
+
     fn own(&self, server: Uuid, target: &Target) -> Option<Rule> {
         let o = self.servers.get(&server)?;
         match target {
@@ -322,7 +387,12 @@ impl AlertSettings {
             list.len() <= MAX_RECIPIENTS && list.iter().all(|a| is_address(a))
         };
         let d = &self.defaults;
-        limits(Target::Cpu, &d.cpu)
+        let texts = self.texts.iter().all(|(key, text)| {
+            TEXTS.iter().any(|t| t.0 == key)
+                && text.len() <= MAX_TEXT_LEN
+                && !text.chars().any(char::is_control)
+        });
+        texts && limits(Target::Cpu, &d.cpu)
             && limits(Target::Memory, &d.memory)
             && limits(Target::Disk, &d.disk)
             && limits(Target::Swap, &d.swap)
@@ -379,6 +449,20 @@ pub struct AlertConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn texts_can_be_changed_and_put_back() {
+        let mut s = AlertSettings::default();
+        let values = [("level", "ALARM"), ("server", "{level}")];
+        assert_eq!(s.render("offline", &values), "ALARM {level}: offline");
+        s.set_text("offline", "{server} is gone {oops} {");
+        assert_eq!(s.render("offline", &values), "{level} is gone {oops} {");
+        assert!(s.is_valid());
+        s.set_text("offline", "  ");
+        assert!(s.texts.is_empty());
+        s.set_text("nonsense", "x");
+        assert!(!s.is_valid());
+    }
 
     const ID: Uuid = Uuid::from_u128(1);
 

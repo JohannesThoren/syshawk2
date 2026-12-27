@@ -71,6 +71,15 @@ sudo usermod -aG docker shawk && sudo systemctl restart shawk-probe
 Access to Docker is as powerful as root on that host, so add it only where you
 want container alarms.
 
+## Message texts
+
+All alarm messages can be reworded: in the web dashboard under **Alarms** → all
+servers → **message texts**, or in the terminal dashboard (`g`, scroll to the
+bottom, `e` edits, `r` restores). The texts apply to mail, the webhook's
+`message` field and the alarm history. Entries already in the history keep the
+wording they were sent with. Placeholders such as `{server}` and `{value}` are
+filled in; an unknown one is left as written.
+
 ## Checks
 
 Under **Checks** in the web dashboard, the server itself watches addresses once
@@ -299,7 +308,7 @@ alarms to another system, with or without mail:
 {"source": "syshawk", "events": [{
   "server_id": "…", "server": "tellus", "alarm": "disk:/", "status": "critical",
   "value": 93.2, "limit": 90.0, "reminder": false,
-  "time": "2026-12-27T16:00:00Z", "message": "LARM tellus: disk / 93% (gräns 90%)"}]}
+  "time": "2026-12-27T16:00:00Z", "message": "ALARM tellus: disk / 93% (limit 90%)"}]}
 ```
 
 `status` is `critical`, `warning` or `ok`; match on `server_id` + `alarm` to

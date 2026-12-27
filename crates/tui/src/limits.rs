@@ -8,7 +8,7 @@ use ratatui::{
     widgets::{Block, Clear, Paragraph},
     Frame,
 };
-use shawk_common::{alerts::is_process_name, AlertConfig, ProbeSummary, Rule, Target};
+use shawk_common::{alerts::{is_process_name, TEXTS}, AlertConfig, ProbeSummary, Rule, Target};
 use uuid::Uuid;
 
 /// A server that can be given its own rules.
@@ -45,6 +45,8 @@ enum Row {
     Remind,
     MailOn,
     WebhookOn,
+    /// One message text, by index in `TEXTS`.
+    Text(usize),
 }
 
 /// What is being typed.
@@ -52,6 +54,7 @@ enum Row {
 enum Field {
     Process,
     Recipients,
+    Text(usize),
 }
 
 pub struct Editor {
@@ -99,6 +102,7 @@ impl Editor {
         rows.push(Row::Recipients);
         if self.server().is_none() {
             rows.extend([Row::SendOk, Row::Remind, Row::MailOn, Row::WebhookOn]);
+            rows.extend((0..TEXTS.len()).map(Row::Text));
         }
         rows
     }
@@ -134,6 +138,17 @@ impl Editor {
             KeyCode::Char('a') if self.server().is_some() => {
                 self.typing = Some((Field::Process, String::new()))
             }
+            KeyCode::Char('e') if matches!(self.selected(), Row::Text(_)) => {
+                if let Row::Text(i) = self.selected() {
+                    let text = self.config.settings.text(TEXTS[i].0).to_string();
+                    self.typing = Some((Field::Text(i), text));
+                }
+            }
+            KeyCode::Char('r') if matches!(self.selected(), Row::Text(_)) => {
+                if let Row::Text(i) = self.selected() {
+                    self.config.settings.set_text(TEXTS[i].0, "");
+                }
+            }
             KeyCode::Char('e') => {
                 let id = self.id();
                 let own = match id {
@@ -158,7 +173,9 @@ impl Editor {
     fn type_key(&mut self, key: KeyCode) {
         let Some((field, text)) = &mut self.typing else { return };
         match key {
-            KeyCode::Char(c) if text.len() < 512 => text.push(c),
+            KeyCode::Char(c) if text.len() + c.len_utf8() <= if matches!(field, Field::Text(_)) { 200 } else { 512 } => {
+                text.push(c)
+            }
             KeyCode::Backspace => {
                 text.pop();
             }
@@ -179,6 +196,7 @@ impl Editor {
                         self.config.settings.set(id, &target, rule);
                     }
                     Field::Process => {}
+                    Field::Text(i) => self.config.settings.set_text(TEXTS[i].0, &text),
                 }
             }
             _ => {}
@@ -281,6 +299,12 @@ impl Editor {
                     let every = if mins == 0 { "never".to_string() } else { format!("every {mins} min") };
                     (format!("     remind {every}"), true)
                 }
+                Row::Text(i) => {
+                    let (key, label, _) = TEXTS[*i];
+                    let changed = settings.texts.contains_key(key);
+                    let mark = if changed { "*" } else { " " };
+                    (format!("{mark}{label}: {}", settings.text(key)), changed)
+                }
                 Row::MailOn | Row::WebhookOn => {
                     let (on, name, set_up) = if row == Row::MailOn {
                         (settings.mail.enabled, "send mail", self.config.mail_configured)
@@ -305,8 +329,16 @@ impl Editor {
             let what = match field {
                 Field::Process => "watch name, service:x or docker:x",
                 Field::Recipients => "recipients",
+                Field::Text(i) => TEXTS[*i].1,
             };
-            format!(" {what}: {text}_")
+            // Long texts show their end, where the typing happens.
+            let skip = text.chars().count().saturating_sub(46);
+            let tail: String = text.chars().skip(skip).collect();
+            if matches!(field, Field::Text(_)) {
+                format!(" {tail}_")
+            } else {
+                format!(" {what}: {text}_")
+            }
         });
         let typing = typed.is_some();
         let help: &[&str] = if typing {
@@ -315,7 +347,7 @@ impl Editor {
             &[
                 " tab server · ↑/↓ row · space on/off",
                 " ←/→ critical · [ ] warning · -/+ time",
-                " a add process · e recipients · r default",
+                " a add process · e edit · r default",
                 " enter save · esc cancel",
             ]
         };
@@ -405,14 +437,24 @@ mod tests {
     #[test]
     fn switches_mail_and_webhook_off() {
         let mut e = editor();
-        for _ in 0..20 {
-            e.key(KeyCode::Down);
-        }
+        e.row = e.rows().iter().position(|r| *r == Row::WebhookOn).unwrap();
         e.key(KeyCode::Char(' '));
         e.key(KeyCode::Up);
         e.key(KeyCode::Char(' '));
         let s = &e.config.settings;
         assert!(!s.mail.enabled && !s.webhook.enabled);
+    }
+
+    #[test]
+    fn edits_and_resets_a_message_text() {
+        let mut e = editor();
+        e.row = e.rows().iter().position(|r| *r == Row::Text(2)).unwrap();
+        e.key(KeyCode::Char('e'));
+        e.key(KeyCode::Char('!'));
+        e.key(KeyCode::Enter);
+        assert_eq!(e.config.settings.text("offline"), "{level} {server}: offline!");
+        e.key(KeyCode::Char('r'));
+        assert!(e.config.settings.texts.is_empty());
     }
 
     #[test]

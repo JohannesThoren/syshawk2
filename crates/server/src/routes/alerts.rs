@@ -13,12 +13,32 @@ pub fn route() -> MethodRouter<Arc<AppState>> {
     get(read).put(write)
 }
 
-async fn read(State(state): State<Arc<AppState>>) -> Json<AlertConfig> {
+#[derive(serde::Serialize)]
+struct TextInfo {
+    key: &'static str,
+    label: &'static str,
+    default: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct View {
+    #[serde(flatten)]
+    config: AlertConfig,
+    message_texts: Vec<TextInfo>,
+}
+
+async fn read(State(state): State<Arc<AppState>>) -> Json<View> {
     let settings = state.alert_settings.read().unwrap().clone();
-    Json(AlertConfig {
-        settings,
-        mail_configured: state.mail_configured,
-        webhook_configured: state.webhook_configured,
+    Json(View {
+        config: AlertConfig {
+            settings,
+            mail_configured: state.mail_configured,
+            webhook_configured: state.webhook_configured,
+        },
+        message_texts: shawk_common::alerts::TEXTS
+            .iter()
+            .map(|&(key, label, default)| TextInfo { key, label, default })
+            .collect(),
     })
 }
 

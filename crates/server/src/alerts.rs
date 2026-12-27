@@ -181,17 +181,17 @@ struct ProbeState {
 /// How a watched name is called in messages.
 fn watch_label(name: &str) -> String {
     match name.split_once(':') {
-        Some(("service", unit)) => format!("tjänsten {unit}"),
-        Some(("docker", container)) => format!("containern {container}"),
-        _ => format!("processen {name}"),
+        Some(("service", unit)) => format!("service {unit}"),
+        Some(("docker", container)) => format!("container {container}"),
+        _ => format!("process {name}"),
     }
 }
 
 /// The reverse of `watch_label`; `None` for labels that are not watches.
 fn watch_of(label: &str) -> Option<&str> {
     label
-        .strip_prefix("processen ")
-        .or_else(|| label.strip_prefix("bevakningen "))
+        .strip_prefix("process ")
+        .or_else(|| label.strip_prefix("watch "))
 }
 
 /// `None` when the probe could not tell.
@@ -207,6 +207,23 @@ fn is_running(name: &str, o: &Observation) -> Option<bool> {
             .iter()
             .any(|p| p == name || (p.len() == 15 && name.as_bytes().starts_with(p.as_bytes())))
     })
+}
+
+fn level_word(level: u8) -> &'static str {
+    match level {
+        CRITICAL => "ALARM",
+        WARNING => "WARNING",
+        _ => "OK",
+    }
+}
+
+fn worded(settings: &AlertSettings, remind: bool, key: &str, values: &[(&str, &str)]) -> String {
+    let message = settings.render(key, values);
+    if remind {
+        settings.render("reminder", &[("message", &message)])
+    } else {
+        message
+    }
 }
 
 /// Turns observations into the lines worth mailing.
@@ -234,19 +251,19 @@ impl Engine {
         self.checks.retain(|id, _| observations.iter().any(|o| o.id == *id));
         for o in observations {
             let (down, cert) = self.checks.entry(o.id).or_default();
-            let mut settle = |c: &mut Condition, level: u8, alarm: &str, what: String| {
+            let mut settle = |c: &mut Condition, level: u8, alarm: &str, key: &str, detail: &str, days: &str| {
                 let before = c.level;
                 let Some(remind) = c.settle(level, now, remind_after) else { return };
-                let word = match level {
-                    CRITICAL => "LARM",
-                    WARNING => "VARNING",
-                    _ => "OK",
-                };
-                let again = if remind { "PÅMINNELSE " } else { "" };
+                let values = [
+                    ("level", level_word(level)),
+                    ("server", o.name.as_str()),
+                    ("detail", detail),
+                    ("days", days),
+                ];
                 events.push(Event {
                     to: settings.recipients(None).to_vec(),
                     mail: level >= before || settings.mail.send_ok,
-                    line: format!("{again}{word} {}: {what}", o.name),
+                    line: worded(settings, remind, key, &values),
                     server_id: o.id,
                     server: o.name.clone(),
                     alarm: alarm.into(),
@@ -259,9 +276,9 @@ impl Engine {
             };
             let r = &o.result;
             if r.failures >= DOWN_AFTER {
-                settle(down, CRITICAL, "check:down", format!("svarar inte ({})", r.detail));
+                settle(down, CRITICAL, "check:down", "check_down", &r.detail, "");
             } else if r.ok {
-                settle(down, OK, "check:down", "svarar igen".into());
+                settle(down, OK, "check:down", "check_up", "", "");
             }
             if let Some(days) = r.cert_days {
                 let level = if days <= CERT_CRITICAL_DAYS {
@@ -271,12 +288,8 @@ impl Engine {
                 } else {
                     OK
                 };
-                let what = if level == OK {
-                    "certifikatet är förnyat".to_string()
-                } else {
-                    format!("certifikatet går ut om {days} dagar")
-                };
-                settle(cert, level, "check:cert", what);
+                let key = if level == OK { "cert_renewed" } else { "cert_expiring" };
+                settle(cert, level, "check:cert", key, "", &days.to_string());
             }
         }
         events
@@ -334,11 +347,9 @@ impl Engine {
                     state.offline.level
                 };
                 if let Some(remind) = state.offline.settle(level, now, remind_after) {
-                    let line = match level {
-                        _ if remind => format!("PÅMINNELSE {}: fortfarande offline", o.name),
-                        CRITICAL => format!("LARM {}: offline", o.name),
-                        _ => format!("OK {}: online igen", o.name),
-                    };
+                    let key = if level == CRITICAL { "offline" } else { "online" };
+                    let values = [("level", level_word(level)), ("server", o.name.as_str())];
+                    let line = worded(settings, remind, key, &values);
                     let mail = level == CRITICAL || settings.mail.send_ok;
                     say(&Target::Offline, level, remind, mail, (None, None), line);
                 }
@@ -358,7 +369,7 @@ impl Engine {
             for name in watched.into_iter().flat_map(|w| w.keys()) {
                 if let Some(running) = is_running(name, o) {
                     let missing = if running { 0.0 } else { 1.0 };
-                    let key = if name.contains(':') { "bevakningen" } else { "processen" };
+                    let key = if name.contains(':') { "watch" } else { "process" };
                     readings.push((Target::Process(name.clone()), format!("{key} {name}"), missing));
                 }
             }
@@ -397,26 +408,32 @@ impl Engine {
                     WARNING => rule.warn,
                     _ => None,
                 };
-                let word = match level {
-                    CRITICAL => "LARM",
-                    WARNING => "VARNING",
-                    _ => "OK",
-                };
-                let what = match target {
-                    Target::Process(p) if level == OK => format!("{} körs", watch_label(p)),
-                    Target::Process(p) => format!("{} körs inte", watch_label(p)),
+                let (key, name, unit) = match target {
+                    Target::Process(p) => {
+                        let key = if level == OK { "running" } else { "stopped" };
+                        (key, watch_label(p), String::new())
+                    }
                     _ => {
-                        let unit = target.unit();
-                        let gap = if unit == "%" { "" } else { " " };
-                        let crossed = crossed
-                            .map(|l| format!(" (gräns {l:.0}{gap}{unit})"))
-                            .unwrap_or_default();
-                        format!("{label} {value:.0}{gap}{unit}{crossed}")
+                        let unit = match target.unit() {
+                            "%" => "%".to_string(),
+                            other => format!(" {other}"),
+                        };
+                        let key = if crossed.is_some() { "above" } else { "below" };
+                        (key, label.clone(), unit)
                     }
                 };
-                let again = if remind { "PÅMINNELSE " } else { "" };
+                let shown = format!("{value:.0}");
+                let limit_shown = crossed.map(|l| format!("{l:.0}")).unwrap_or_default();
+                let values = [
+                    ("level", level_word(level)),
+                    ("server", o.name.as_str()),
+                    ("name", name.as_str()),
+                    ("value", shown.as_str()),
+                    ("limit", limit_shown.as_str()),
+                    ("unit", unit.as_str()),
+                ];
                 let numbers = ((!process).then_some(*value), crossed);
-                let line = format!("{again}{word} {}: {what}", o.name);
+                let line = worded(settings, remind, key, &values);
                 say(target, level, remind, mail, numbers, line);
             }
         }
@@ -429,7 +446,7 @@ fn readings(s: &Snapshot, live: Option<&Live>) -> Vec<(Target, String, f64)> {
     let m = &s.memory;
     let mut out = vec![
         (Target::Cpu, "cpu".to_string(), s.cpu.global_usage_pct as f64),
-        (Target::Memory, "minne".to_string(), pct(m.used_bytes, m.total_bytes)),
+        (Target::Memory, "memory".to_string(), pct(m.used_bytes, m.total_bytes)),
     ];
     if m.swap_total_bytes > 0 {
         out.push((Target::Swap, "swap".to_string(), pct(m.swap_used_bytes, m.swap_total_bytes)));
@@ -439,12 +456,12 @@ fn readings(s: &Snapshot, live: Option<&Live>) -> Vec<(Target, String, f64)> {
         out.push((Target::Load, "load".to_string(), load));
     }
     if let Some((down, up)) = live.and_then(|l| l.bytes_per_sec) {
-        out.push((Target::NetworkDown, "nedladdning".to_string(), down / 1_000_000.0));
-        out.push((Target::NetworkUp, "uppladdning".to_string(), up / 1_000_000.0));
+        out.push((Target::NetworkDown, "download".to_string(), down / 1_000_000.0));
+        out.push((Target::NetworkUp, "upload".to_string(), up / 1_000_000.0));
     }
     let hottest = s.temperatures.iter().map(|t| t.celsius as f64).reduce(f64::max);
     if let Some(celsius) = hottest {
-        out.push((Target::Temperature, "temperatur".to_string(), celsius));
+        out.push((Target::Temperature, "temperature".to_string(), celsius));
     }
     for d in s.disks.iter().filter(|d| !d.is_removable) {
         let used = d.total_bytes.saturating_sub(d.available_bytes);
@@ -457,13 +474,13 @@ fn readings(s: &Snapshot, live: Option<&Live>) -> Vec<(Target, String, f64)> {
     out
 }
 
-fn subject(lines: &[String]) -> String {
+fn subject(settings: &AlertSettings, lines: &[String]) -> String {
     let summary = match lines {
-        [one] => one.clone(),
-        _ => format!("{} händelser", lines.len()),
+        [one] => settings.render("subject", &[("message", one)]),
+        _ => settings.render("subject_many", &[("count", &lines.len().to_string())]),
     };
     // Probe names and mount points are free text; the mailer rejects control characters.
-    format!("syshawk: {}", summary.chars().filter(|c| !c.is_control()).collect::<String>())
+    summary.chars().filter(|c| !c.is_control()).collect()
 }
 
 #[derive(Clone)]
@@ -476,10 +493,16 @@ pub struct Mailer {
 
 impl Mailer {
     /// `to` empty means the configured ALERT_TO.
-    async fn send(&self, http: &reqwest::Client, to: &[String], lines: &[String]) -> anyhow::Result<()> {
+    async fn send(
+        &self,
+        http: &reqwest::Client,
+        to: &[String],
+        subject: String,
+        lines: &[String],
+    ) -> anyhow::Result<()> {
         let mut body = serde_json::json!({
             "to": if to.is_empty() { &self.to[..] } else { to },
-            "subject": subject(lines),
+            "subject": subject,
             "text": format!("{}\n\n{} UTC\n", lines.join("\n"), Utc::now().format("%Y-%m-%d %H:%M")),
         });
         if let Some(from) = &self.from {
@@ -600,13 +623,18 @@ async fn observe(state: &AppState) -> sqlx::Result<Vec<Observation>> {
 }
 
 /// Sends one mail per group of recipients and keeps whatever could not be sent.
-async fn flush_mail(mailer: &Mailer, http: &reqwest::Client, queue: &mut Vec<Event>) {
+async fn flush_mail(
+    mailer: &Mailer,
+    http: &reqwest::Client,
+    settings: &AlertSettings,
+    queue: &mut Vec<Event>,
+) {
     let mut failed = Vec::new();
     while let Some(to) = queue.first().map(|e| e.to.clone()) {
         let (group, rest): (Vec<_>, Vec<_>) = queue.drain(..).partition(|e| e.to == to);
         *queue = rest;
         let lines: Vec<String> = group.iter().map(|e| e.line.clone()).collect();
-        match mailer.send(http, &to, &lines).await {
+        match mailer.send(http, &to, subject(settings, &lines), &lines).await {
             Ok(()) => tracing::info!(events = lines.len(), "alarm mail queued"),
             Err(e) => {
                 tracing::error!(error = %e, "could not send alarm mail, will retry");
@@ -689,7 +717,8 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
         trim(&mut mails);
         trim(&mut posts);
         if let Some(mailer) = &mailer {
-            flush_mail(mailer, &http, &mut mails).await;
+            let settings = state.alert_settings.read().unwrap().clone();
+            flush_mail(mailer, &http, &settings, &mut mails).await;
         }
         if let (Some(webhook), false) = (&webhook, posts.is_empty()) {
             match webhook.send(&http, &posts).await {
@@ -747,7 +776,7 @@ mod tests {
         let mut e = Harness::new(0);
         e.tick(at(0), &[obs(0, 99.0, 10.0)]);
         let fired = e.tick(at(300), &[obs(300, 95.0, 10.0)]);
-        assert_eq!(fired, ["LARM tellus: cpu 95% (gräns 90%)"]);
+        assert_eq!(fired, ["ALARM tellus: cpu 95% (limit 90%)"]);
         assert!(e.tick(at(600), &[obs(600, 95.0, 10.0)]).is_empty());
         assert!(e.tick(at(610), &[obs(610, 50.0, 10.0)]).is_empty(), "must stay low first");
         assert_eq!(e.tick(at(910), &[obs(910, 50.0, 10.0)]), ["OK tellus: cpu 50%"]);
@@ -757,23 +786,23 @@ mod tests {
     fn offline_and_back_again() {
         let mut e = Harness::new(0);
         assert!(e.tick(at(100), &[obs(0, 1.0, 1.0)]).is_empty());
-        assert_eq!(e.tick(at(121), &[obs(0, 1.0, 1.0)]), ["LARM tellus: offline"]);
+        assert_eq!(e.tick(at(121), &[obs(0, 1.0, 1.0)]), ["ALARM tellus: offline"]);
         assert!(e.tick(at(200), &[obs(0, 1.0, 1.0)]).is_empty());
-        assert_eq!(e.tick(at(210), &[obs(209, 1.0, 1.0)]), ["OK tellus: online igen"]);
+        assert_eq!(e.tick(at(210), &[obs(209, 1.0, 1.0)]), ["OK tellus: back online"]);
     }
 
     #[test]
     fn a_server_restart_does_not_report_every_probe_offline() {
         let mut e = Harness::new(10_000);
         assert!(e.tick(at(10_005), &[obs(0, 1.0, 1.0)]).is_empty());
-        assert_eq!(e.tick(at(10_121), &[obs(0, 1.0, 1.0)]), ["LARM tellus: offline"]);
+        assert_eq!(e.tick(at(10_121), &[obs(0, 1.0, 1.0)]), ["ALARM tellus: offline"]);
     }
 
     #[test]
     fn old_readings_from_an_offline_probe_raise_nothing_else() {
         let mut e = Harness::new(0);
         e.tick(at(0), &[obs(0, 99.0, 99.0)]);
-        assert_eq!(e.tick(at(600), &[obs(0, 99.0, 99.0)]), ["LARM tellus: offline"]);
+        assert_eq!(e.tick(at(600), &[obs(0, 99.0, 99.0)]), ["ALARM tellus: offline"]);
     }
 
     #[test]
@@ -782,7 +811,7 @@ mod tests {
         let mut e = Harness::new(0);
         e.1.set(Some(id), &Target::Cpu, Rule::off(90.0, 0));
         e.1.set(Some(id), &Target::Mount("/".into()), Rule::new(50.0, 0));
-        assert_eq!(e.tick(at(0), &[obs(0, 99.0, 60.0)]), ["LARM tellus: disk / 60% (gräns 50%)"]);
+        assert_eq!(e.tick(at(0), &[obs(0, 99.0, 60.0)]), ["ALARM tellus: disk / 60% (limit 50%)"]);
         assert!(e.tick(at(10), &[obs(10, 99.0, 60.0)]).is_empty(), "cpu alarm is off");
     }
 
@@ -793,7 +822,7 @@ mod tests {
         let quiet = |t| Observation { silenced: true, ..obs(t, 99.0, 1.0) };
         assert!(e.tick(at(0), &[quiet(0)]).is_empty());
         assert!(e.tick(at(1000), &[quiet(0)]).is_empty(), "offline is silenced too");
-        assert_eq!(e.tick(at(1010), &[obs(1010, 99.0, 1.0)]), ["LARM tellus: cpu 99% (gräns 90%)"]);
+        assert_eq!(e.tick(at(1010), &[obs(1010, 99.0, 1.0)]), ["ALARM tellus: cpu 99% (limit 90%)"]);
     }
 
     #[test]
@@ -807,9 +836,9 @@ mod tests {
     fn warns_then_escalates_and_steps_back_down() {
         let mut e = Harness::new(0);
         e.1.defaults.cpu = Rule { warn: Some(70.0), ..Rule::new(90.0, 0) };
-        assert_eq!(e.tick(at(0), &[obs(0, 75.0, 1.0)]), ["VARNING tellus: cpu 75% (gräns 70%)"]);
-        assert_eq!(e.tick(at(10), &[obs(10, 95.0, 1.0)]), ["LARM tellus: cpu 95% (gräns 90%)"]);
-        assert_eq!(e.tick(at(20), &[obs(20, 75.0, 1.0)]), ["VARNING tellus: cpu 75% (gräns 70%)"]);
+        assert_eq!(e.tick(at(0), &[obs(0, 75.0, 1.0)]), ["WARNING tellus: cpu 75% (limit 70%)"]);
+        assert_eq!(e.tick(at(10), &[obs(10, 95.0, 1.0)]), ["ALARM tellus: cpu 95% (limit 90%)"]);
+        assert_eq!(e.tick(at(20), &[obs(20, 75.0, 1.0)]), ["WARNING tellus: cpu 75% (limit 70%)"]);
         assert_eq!(e.tick(at(30), &[obs(30, 10.0, 1.0)]), ["OK tellus: cpu 10%"]);
     }
 
@@ -823,7 +852,7 @@ mod tests {
         assert!(e.tick(at(599), &[obs(599, 95.0, 1.0)]).is_empty());
         assert_eq!(
             e.tick(at(600), &[obs(600, 95.0, 1.0)]),
-            ["PÅMINNELSE LARM tellus: cpu 95% (gräns 90%)"]
+            ["REMINDER ALARM tellus: cpu 95% (limit 90%)"]
         );
         assert!(e.tick(at(610), &[obs(610, 1.0, 1.0)]).is_empty());
     }
@@ -842,11 +871,11 @@ mod tests {
         assert!(e.tick(at(1), &[with(1, &["nginx", "systemd-resolve"])]).is_empty());
         assert_eq!(
             e.tick(at(10), &[with(10, &["systemd-resolve"])]),
-            ["LARM tellus: processen nginx körs inte"]
+            ["ALARM tellus: process nginx is not running"]
         );
         assert_eq!(
             e.tick(at(20), &[with(20, &["nginx", "systemd-resolve"])]),
-            ["OK tellus: processen nginx körs"]
+            ["OK tellus: process nginx is running"]
         );
     }
 
@@ -873,8 +902,8 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "LARM tellus: containern web körs inte",
-                "LARM tellus: tjänsten nginx.service körs inte"
+                "ALARM tellus: container web is not running",
+                "ALARM tellus: service nginx.service is not running"
             ]
         );
     }
@@ -885,7 +914,7 @@ mod tests {
         let s = AlertSettings::default();
         let check = |failures: u32, cert_days| CheckObservation {
             id: Uuid::from_u128(7),
-            name: "sajten".into(),
+            name: "website".into(),
             result: crate::checks::CheckResult {
                 ok: failures == 0,
                 detail: "HTTP 500".into(),
@@ -899,10 +928,24 @@ mod tests {
         };
         assert!(lines(0, check(0, Some(90))).is_empty());
         assert!(lines(60, check(1, Some(90))).is_empty());
-        assert_eq!(lines(120, check(2, Some(90))), ["LARM sajten: svarar inte (HTTP 500)"]);
-        assert_eq!(lines(180, check(0, Some(90))), ["OK sajten: svarar igen"]);
-        assert_eq!(lines(240, check(0, Some(10))), ["VARNING sajten: certifikatet går ut om 10 dagar"]);
-        assert_eq!(lines(300, check(0, Some(90))), ["OK sajten: certifikatet är förnyat"]);
+        assert_eq!(lines(120, check(2, Some(90))), ["ALARM website: not responding (HTTP 500)"]);
+        assert_eq!(lines(180, check(0, Some(90))), ["OK website: responding again"]);
+        assert_eq!(lines(240, check(0, Some(10))), ["WARNING website: certificate expires in 10 days"]);
+        assert_eq!(lines(300, check(0, Some(90))), ["OK website: certificate renewed"]);
+    }
+
+    #[test]
+    fn own_texts_are_used_for_messages_and_subjects() {
+        let mut e = Harness::new(0);
+        e.1.defaults.cpu.after_secs = 0;
+        e.1.mail.remind_after_secs = 600;
+        e.1.set_text("above", "{server} is hot: {value}{unit}");
+        e.1.set_text("reminder", "STILL: {message}");
+        e.1.set_text("subject", "[ops] {message}");
+        assert_eq!(e.tick(at(0), &[obs(0, 95.0, 1.0)]), ["tellus is hot: 95%"]);
+        assert_eq!(e.tick(at(600), &[obs(600, 95.0, 1.0)]), ["STILL: tellus is hot: 95%"]);
+        assert_eq!(subject(&e.1, &["x".into()]), "[ops] x");
+        assert_eq!(subject(&e.1, &["x".into(), "y".into()]), "syshawk: 2 events");
     }
 
     #[test]
@@ -1024,18 +1067,18 @@ mod tests {
         };
         let mailer = mailer(env).unwrap().unwrap();
         assert_eq!(default_settings(env).unwrap(), AlertSettings::default());
-        mailer.send(&reqwest::Client::new(), &[], &["LARM t: offline".into()]).await.unwrap();
+        mailer.send(&reqwest::Client::new(), &[], "syshawk: ALARM t: offline".into(), &["ALARM t: offline".into()]).await.unwrap();
 
         let (auth, body) = rx.recv().await.unwrap();
         assert_eq!(auth, "Bearer key");
         assert_eq!(body["to"], serde_json::json!(["a@example.com", "b@example.com"]));
-        assert_eq!(body["subject"], "syshawk: LARM t: offline");
+        assert_eq!(body["subject"], "syshawk: ALARM t: offline");
         assert!(body.get("from").is_none(), "the mailer rejects unknown or empty senders");
     }
 
     #[test]
     fn subject_is_safe_and_summarises() {
-        assert_eq!(subject(&["LARM a\r\nb: offline".into()]), "syshawk: LARM ab: offline");
-        assert_eq!(subject(&["x".into(), "y".into()]), "syshawk: 2 händelser");
+        assert_eq!(subject(&AlertSettings::default(), &["ALARM a\r\nb: offline".into()]), "syshawk: ALARM ab: offline");
+        assert_eq!(subject(&AlertSettings::default(), &["x".into(), "y".into()]), "syshawk: 2 events");
     }
 }

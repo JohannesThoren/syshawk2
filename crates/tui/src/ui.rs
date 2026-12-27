@@ -53,7 +53,7 @@ fn probe_list(f: &mut Frame, area: Rect, app: &App) {
         ListItem::new(Line::from(vec![
             Span::styled(format!("{mark} "), Style::new().fg(color)),
             Span::raw(p.name.clone()),
-            Span::styled(if p.silenced_until.is_some() { " (tyst)" } else { "" }, Style::new().fg(Color::Yellow)),
+            Span::styled(if p.silenced_until.is_some() { " (silenced)" } else { "" }, Style::new().fg(Color::Yellow)),
         ]))
     });
     let list = List::new(items)

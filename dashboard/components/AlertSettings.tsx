@@ -1,7 +1,7 @@
 "use client";
 
 import { FormEvent, useEffect, useState } from "react";
-import { AlertKind, AlertRule, AlertSettingsData, fetchAlerts, saveAlerts } from "@/lib/api";
+import { AlertKind, AlertRule, AlertSettingsData, fetchAlerts, saveAlerts , MessageText } from "@/lib/api";
 import { inherit, isOwn, ruleFor, setRecipients, setRule, Target } from "@/lib/alertRules";
 import { ProbeSummary } from "@/lib/types";
 
@@ -33,12 +33,14 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [process, setProcess] = useState("");
+  const [texts, setTexts] = useState<MessageText[]>([]);
 
   useEffect(() => {
     fetchAlerts()
       .then((c) => {
         setSettings(c.settings);
         setConfigured({ mail: c.mail_configured, webhook: c.webhook_configured });
+        setTexts(c.message_texts);
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -212,6 +214,28 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
               </>
             )}
           </>
+        )}
+        {settings && !id && (
+          <details>
+            <summary className="section-title cursor-pointer">message texts</summary>
+            <p className="my-2 font-mono text-xs text-muted">
+              Leave a field empty for the built-in text. Placeholders: {"{level} {server} {name} {value} {unit} {limit} {detail} {days} {message} {count}"}
+            </p>
+            <div className="flex flex-col gap-2">
+              {texts.map((t) => (
+                <label key={t.key} className="flex flex-col gap-1 font-mono text-xs">
+                  {t.label}
+                  <input className="input font-mono" maxLength={200} placeholder={t.default}
+                    value={settings.texts?.[t.key] ?? ""}
+                    onChange={(e) => {
+                      const next = { ...settings.texts, [t.key]: e.target.value };
+                      if (!e.target.value) delete next[t.key];
+                      setSettings({ ...settings, texts: next });
+                    }} />
+                </label>
+              ))}
+            </div>
+          </details>
         )}
         {error && <p role="alert" className="font-mono text-sm text-danger">✕ {error}</p>}
         <div className="flex justify-end gap-2">
