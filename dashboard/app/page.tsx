@@ -7,6 +7,7 @@ import { ServerList } from "@/components/ServerList";
 import { ServerDetail } from "@/components/ServerDetail";
 import { LoginScreen } from "@/components/LoginScreen";
 import { ThemeToggle } from "@/components/ThemeToggle";
+import { AddServer } from "@/components/AddServer";
 import { AlertSettings } from "@/components/AlertSettings";
 
 export default function Home() {
@@ -39,6 +40,8 @@ function Dashboard({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAlerts, setShowAlerts] = useState(false);
   const closeAlerts = useCallback(() => setShowAlerts(false), []);
+  const [adding, setAdding] = useState(false);
+  const closeAdding = useCallback(() => setAdding(false), []);
 
   useEffect(() => {
     if (!selectedId && probes.length > 0) {
@@ -64,9 +67,14 @@ function Dashboard({
       </header>
       {showAlerts && <AlertSettings probes={probes} onClose={closeAlerts} />}
 
+      {adding && <AddServer probes={probes} onClose={closeAdding} />}
+
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
         <aside className="max-h-56 shrink-0 overflow-y-auto border-b border-line md:max-h-none md:w-72 md:border-r md:border-b-0">
           <ServerList probes={probes} selectedId={selectedId} onSelect={setSelectedId} />
+          <div className="p-3">
+            <button onClick={() => setAdding(true)} className="btn w-full">+ Add server</button>
+          </div>
         </aside>
 
         <main className="min-h-0 flex-1 overflow-y-auto">

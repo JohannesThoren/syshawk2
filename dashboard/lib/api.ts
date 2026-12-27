@@ -28,6 +28,18 @@ export async function fetchHistory(probeId: string): Promise<Snapshot[]> {
   return res.json();
 }
 
+export async function registerProbe(name: string): Promise<{ id: string; token: string }> {
+  const res = await fetch(`${API_URL}/api/dashboard/probes`, {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  if (res.status === 400) throw new Error("Use a name of 1 to 64 characters.");
+  if (!res.ok) throw new Error(`failed to add the server: ${res.status}`);
+  return res.json();
+}
+
 export interface Me {
   username: string;
 }

@@ -109,6 +109,7 @@ async fn main() -> anyhow::Result<()> {
     let protected = Router::new()
         .route("/api/alerts", routes::alerts::route())
         .route("/api/probes", get(routes::probes::list))
+        .route("/api/dashboard/probes", post(routes::probes::register_from_dashboard))
         .route("/api/probes/:id/history", get(routes::probes::history))
         .route("/api/probes/:id/trend", get(routes::probes::trend))
         .route("/api/ws", get(routes::ws::ws_handler))

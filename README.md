@@ -149,6 +149,9 @@ Note: needs shadow-read access for login to work - see above.
 
 ### 3. Register a probe
 
+In the dashboard, click **+ Add server**, give it a name and copy the install
+command (step 4). Anyone who can sign in can do this. Or use the API:
+
 ```bash
 curl -X POST https://your-shawk-server/api/probes \
   -H "X-Admin-Token: $ADMIN_TOKEN" \

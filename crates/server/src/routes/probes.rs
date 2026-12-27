@@ -43,14 +43,28 @@ pub async fn register(
     Json(req): Json<RegisterProbeRequest>,
 ) -> Result<Json<RegisterProbeResponse>, StatusCode> {
     require_admin(&state, &headers)?;
-    if req.name.trim().is_empty() || req.name.len() > 64 {
+    create(&state, &req.name).await
+}
+
+/// The same from the dashboard: mounted behind the session check.
+pub async fn register_from_dashboard(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<RegisterProbeRequest>,
+) -> Result<Json<RegisterProbeResponse>, StatusCode> {
+    create(&state, &req.name).await
+}
+
+async fn create(state: &AppState, name: &str) -> Result<Json<RegisterProbeResponse>, StatusCode> {
+    let name = name.trim();
+    if name.is_empty() || name.len() > 64 {
         return Err(StatusCode::BAD_REQUEST);
     }
 
     let (token, token_hash) = auth::generate_token();
-    let row = db::create_probe(&state.pool, &req.name, &token_hash)
+    let row = db::create_probe(&state.pool, name, &token_hash)
         .await
         .map_err(internal_error)?;
+    tracing::info!(id = %row.id, name = %row.name, "probe registered");
 
     Ok(Json(RegisterProbeResponse {
         id: row.id,
