@@ -1,3 +1,4 @@
+import { SEVERITY_BADGE, severity } from "@/lib/severity";
 import { MetricChart } from "./MetricChart";
 
 export function MetricCard({
@@ -7,6 +8,7 @@ export function MetricCard({
   history,
   color,
   max,
+  pct,
   onClick,
 }: {
   label: string;
@@ -15,26 +17,23 @@ export function MetricCard({
   history: number[];
   color: string;
   max?: number;
+  /** Set for percentage metrics to show a status badge. */
+  pct?: number;
   onClick?: () => void;
 }) {
+  const badge = pct === undefined ? null : SEVERITY_BADGE[severity(pct)];
   return (
-    <button
-      onClick={onClick}
-      disabled={!onClick}
-      className="text-left rounded-lg border border-[var(--border)] bg-[var(--surface)] p-4 transition-colors enabled:hover:bg-[var(--surface-raised)] enabled:hover:border-[var(--text-faint)] disabled:cursor-default w-full"
-    >
-      <div className="flex items-baseline justify-between">
-        <span className="text-xs text-[var(--text-muted)] uppercase tracking-wide">
-          {label}
-        </span>
-        {sub && (
-          <span className="text-xs text-[var(--text-faint)] font-mono">{sub}</span>
-        )}
+    <button onClick={onClick} disabled={!onClick}
+      className="card w-full min-w-0 text-left enabled:cursor-pointer enabled:hover:!border-control">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="label">{label}</span>
+        {sub && <span className="truncate font-mono text-xs text-muted">{sub}</span>}
       </div>
-      <div className="mt-1 text-2xl font-mono font-semibold tabular text-[var(--text)]">
-        {value}
+      <div className="flex items-center justify-between gap-2">
+        <span className="tabular font-mono text-2xl font-bold">{value}</span>
+        {badge && <span className={badge.className}>{badge.text}</span>}
       </div>
-      <div className="mt-2 -mx-1">
+      <div className="-mx-1 mt-2">
         <MetricChart data={history} color={color} max={max} />
       </div>
     </button>

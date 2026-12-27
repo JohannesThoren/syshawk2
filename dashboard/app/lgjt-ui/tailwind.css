@@ -1,0 +1,25 @@
+/* Frivilligt: för projekt med Tailwind v4.
+   @import "tailwindcss";  @import "lgjt-ui/tailwind"; */
+@import "./core.css";
+
+@custom-variant dark (&:where(:not([data-theme="light"], [data-theme="light"] *)));
+
+@theme inline {
+  --color-bg: var(--lg-bg);
+  --color-surface: var(--lg-surface);
+  --color-line: var(--lg-line);
+  --color-control: var(--lg-control);
+  --color-fg: var(--lg-fg);
+  --color-muted: var(--lg-muted);
+  --color-accent: var(--lg-accent);
+  --color-on-fill: var(--lg-on-fill);
+  --color-ok: var(--lg-ok);
+  --color-info: var(--lg-info);
+  --color-warn: var(--lg-warn);
+  --color-danger: var(--lg-danger);
+  --font-sans: var(--lg-font-sans);
+  --font-mono: var(--lg-font-mono);
+  --radius-sm: var(--lg-radius-sm);
+  --radius-md: var(--lg-radius-md);
+  --radius-lg: var(--lg-radius-lg);
+}

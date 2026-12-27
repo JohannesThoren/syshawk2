@@ -1,7 +1,7 @@
 "use client";
 
 import { ProbeSummary } from "@/lib/types";
-import { StatusDot } from "./StatusDot";
+import { StatusBadge } from "./StatusBadge";
 import { UsageBar } from "./UsageBar";
 import { timeAgo } from "@/lib/api";
 
@@ -29,18 +29,18 @@ export function ServerList({
           <button
             key={p.id}
             onClick={() => onSelect(p.id)}
-            className="text-left px-4 py-3 border-b border-[var(--border)] transition-colors"
-            style={{
-              background: active ? "var(--surface-raised)" : "transparent",
-            }}
+            aria-current={active ? "true" : undefined}
+            className={`cursor-pointer border-b border-l-2 border-b-line px-4 py-3 text-left hover:bg-surface ${
+              active ? "border-l-accent bg-surface" : "border-l-transparent"
+            }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-[var(--text)] truncate">
+              <span className="truncate font-mono font-bold">
                 {p.name}
               </span>
-              <StatusDot status={p.status} />
+              <StatusBadge status={p.status} />
             </div>
-            <div className="mt-1 text-xs text-[var(--text-muted)] font-mono tabular">
+            <div className="mt-1 text-xs text-muted font-mono tabular">
               {p.status === "offline"
                 ? `last seen ${timeAgo(p.last_seen)}`
                 : p.hostname ?? "—"}
@@ -49,20 +49,20 @@ export function ServerList({
             {cpu !== null && mem !== null && (
               <div className="mt-2.5 space-y-1.5">
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] w-8 text-[var(--text-faint)] font-mono">
+                  <span className="text-xs w-8 text-muted font-mono">
                     CPU
                   </span>
                   <UsageBar pct={cpu} />
-                  <span className="text-[10px] w-9 text-right text-[var(--text-muted)] font-mono tabular">
+                  <span className="text-xs w-9 text-right text-muted font-mono tabular">
                     {cpu.toFixed(0)}%
                   </span>
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-[10px] w-8 text-[var(--text-faint)] font-mono">
+                  <span className="text-xs w-8 text-muted font-mono">
                     MEM
                   </span>
                   <UsageBar pct={mem} />
-                  <span className="text-[10px] w-9 text-right text-[var(--text-muted)] font-mono tabular">
+                  <span className="text-xs w-9 text-right text-muted font-mono tabular">
                     {mem.toFixed(0)}%
                   </span>
                 </div>
@@ -72,7 +72,7 @@ export function ServerList({
         );
       })}
       {sorted.length === 0 && (
-        <div className="px-4 py-8 text-sm text-[var(--text-muted)]">
+        <div className="px-4 py-8 text-sm text-muted">
           No probes registered yet.
         </div>
       )}

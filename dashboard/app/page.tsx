@@ -6,6 +6,7 @@ import { useAuth } from "@/lib/useAuth";
 import { ServerList } from "@/components/ServerList";
 import { ServerDetail } from "@/components/ServerDetail";
 import { LoginScreen } from "@/components/LoginScreen";
+import { ThemeToggle } from "@/components/ThemeToggle";
 
 export default function Home() {
   const { me, loginError, loggingIn, login, logout } = useAuth();
@@ -13,7 +14,7 @@ export default function Home() {
 
   if (me === undefined) {
     return (
-      <div className="flex h-screen items-center justify-center text-[var(--text-muted)] text-sm">
+      <div className="flex h-screen items-center justify-center font-mono text-sm text-muted">
         Loading…
       </div>
     );
@@ -45,55 +46,38 @@ function Dashboard({
   const selected = probes.find((p) => p.id === selectedId) ?? null;
 
   return (
-    <div className="flex h-screen">
-      <aside className="w-72 shrink-0 border-r border-[var(--border)] flex flex-col">
-        <div className="px-4 py-4 border-b border-[var(--border)] flex items-center justify-between">
-          <span className="font-semibold tracking-tight">Shawk</span>
-          <span
-            className="text-[10px] font-mono px-1.5 py-0.5 rounded"
-            style={{
-              color: connected ? "var(--status-online)" : "var(--status-offline)",
-              background: connected
-                ? "var(--status-online-dim)"
-                : "var(--status-offline-dim)",
-            }}
-          >
-            {connected ? "LIVE" : "RECONNECTING"}
-          </span>
-        </div>
-        <div className="flex-1 overflow-y-auto">
-          <ServerList
-            probes={probes}
-            selectedId={selectedId}
-            onSelect={setSelectedId}
-          />
-        </div>
-        <div className="px-4 py-3 border-t border-[var(--border)] flex items-center justify-between">
-          <span className="text-xs font-mono text-[var(--text-muted)]">
-            {username}
-          </span>
-          <button
-            onClick={onLogout}
-            className="text-xs text-[var(--text-muted)] hover:text-[var(--text)]"
-          >
-            Sign out
-          </button>
-        </div>
-      </aside>
+    <div className="flex h-dvh flex-col">
+      <header className="nav !gap-3 !py-3">
+        <strong>
+          shawk<span className="text-accent">.</span>
+        </strong>
+        <span className={connected ? "badge badge-ok" : "badge badge-danger"}>
+          {connected ? "✓ live" : "↻ reconnecting"}
+        </span>
+        <span className="ml-auto hidden text-muted sm:inline">{username}</span>
+        <span className="ml-auto sm:ml-0"><ThemeToggle /></span>
+        <button onClick={onLogout} className="btn">Sign out</button>
+      </header>
 
-      <main className="flex-1 overflow-y-auto">
-        {error ? (
-          <div className="flex h-full items-center justify-center text-[var(--status-offline)] text-sm">
-            Couldn't reach the server: {error}
-          </div>
-        ) : selected ? (
-          <ServerDetail probe={selected} />
-        ) : (
-          <div className="flex h-full items-center justify-center text-[var(--text-muted)] text-sm">
-            No server selected.
-          </div>
-        )}
-      </main>
+      <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+        <aside className="max-h-56 shrink-0 overflow-y-auto border-b border-line md:max-h-none md:w-72 md:border-r md:border-b-0">
+          <ServerList probes={probes} selectedId={selectedId} onSelect={setSelectedId} />
+        </aside>
+
+        <main className="min-h-0 flex-1 overflow-y-auto">
+          {error ? (
+            <div role="alert" className="flex h-full items-center justify-center p-6 font-mono text-sm text-danger">
+              ✕ Couldn&apos;t reach the server: {error}
+            </div>
+          ) : selected ? (
+            <ServerDetail probe={selected} />
+          ) : (
+            <div className="flex h-full items-center justify-center font-mono text-sm text-muted">
+              No server selected.
+            </div>
+          )}
+        </main>
+      </div>
     </div>
   );
 }

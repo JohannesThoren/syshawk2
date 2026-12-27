@@ -3,7 +3,9 @@
 import { useEffect, useRef, useState } from "react";
 import { ProbeSummary, Snapshot } from "@/lib/types";
 import { fetchHistory, formatBytes, formatUptime, timeAgo } from "@/lib/api";
-import { StatusDot } from "./StatusDot";
+import { StatusBadge } from "./StatusBadge";
+import { DiskList } from "./DiskList";
+import { severityColor } from "@/lib/severity";
 import { MetricCard } from "./MetricCard";
 import { ProcessTable } from "./ProcessTable";
 import { MetricDetailModal, MetricKind } from "./MetricDetailModal";
@@ -44,8 +46,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
 
   if (!latest) {
     return (
-      <div className="flex flex-col items-center justify-center h-full text-[var(--text-muted)] gap-2">
-        <StatusDot status={probe.status} withLabel />
+      <div className="flex h-full flex-col items-center justify-center gap-2 font-mono text-muted">
+        <StatusBadge status={probe.status} />
         <p className="text-sm">
           {probe.status === "pending"
             ? "Waiting for this probe to check in for the first time."
@@ -80,9 +82,6 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
   const netHistory = history.map((s, i) => throughputBytesPerSec(s, history[i - 1]));
   const netTotal = netHistory.at(-1) ?? 0;
 
-  const severityColor = (pct: number) =>
-    pct >= 90 ? "#e4573d" : pct >= 75 ? "#d9a441" : "#3ecf8e";
-
   const cpuHistory = history.map((s) => s.cpu.global_usage_pct);
   const memHistory = history.map(
     (s) => (s.memory.used_bytes / s.memory.total_bytes) * 100
@@ -93,18 +92,18 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
   });
 
   return (
-    <div className="p-6 space-y-6">
-      <div className="flex items-start justify-between">
+    <div className="space-y-6 p-4 md:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
           <div className="flex items-center gap-3">
-            <h1 className="text-xl font-semibold">{probe.name}</h1>
-            <StatusDot status={probe.status} withLabel />
+            <h1>{probe.name}</h1>
+            <StatusBadge status={probe.status} />
           </div>
-          <p className="mt-1 text-sm text-[var(--text-muted)] font-mono">
+          <p className="mt-1 text-sm text-muted font-mono">
             {latest.hostname} · {latest.cpu.brand} · {latest.cpu.core_count} cores
           </p>
         </div>
-        <div className="text-right text-sm text-[var(--text-muted)] font-mono">
+        <div className="font-mono text-sm text-muted md:text-right">
           <div>uptime {formatUptime(latest.uptime_secs)}</div>
           <div>updated {timeAgo(latest.timestamp)}</div>
         </div>
@@ -112,7 +111,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
 
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
         <MetricCard
-          label="CPU"
+          label="cpu"
+          pct={latest.cpu.global_usage_pct}
           value={`${latest.cpu.global_usage_pct.toFixed(1)}%`}
           sub={`load ${latest.load_average.one.toFixed(2)}`}
           history={cpuHistory}
@@ -121,7 +121,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           onClick={() => setOpenMetric("cpu")}
         />
         <MetricCard
-          label="Memory"
+          label="memory"
+          pct={memPct}
           value={`${memPct.toFixed(1)}%`}
           sub={formatBytes(latest.memory.used_bytes)}
           history={memHistory}
@@ -130,7 +131,8 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           onClick={() => setOpenMetric("memory")}
         />
         <MetricCard
-          label="Disk (/)"
+          label="disk (/)"
+          pct={diskPct}
           value={`${diskPct.toFixed(1)}%`}
           sub={rootDisk ? formatBytes(rootDisk.available_bytes) + " free" : "—"}
           history={diskHistory}
@@ -139,11 +141,11 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           onClick={() => setOpenMetric("disk")}
         />
         <MetricCard
-          label="Network"
+          label="network"
           value={formatBytes(netTotal) + "/s"}
           sub={`${latest.network.length} interfaces`}
           history={netHistory}
-          color="#c17ee8"
+          color="var(--lg-info)"
           onClick={() => setOpenMetric("network")}
         />
       </div>
@@ -155,39 +157,15 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           onClose={() => setOpenMetric(null)}
         />
       )}
-      <div>
-        <h2 className="text-sm font-medium text-[var(--text-muted)] mb-2">
-          Top processes
-        </h2>
+      <section className="space-y-3">
+        <h2 className="section-title">top processes</h2>
         <ProcessTable processes={latest.processes} />
-      </div>
+      </section>
 
-      <div>
-        <h2 className="text-sm font-medium text-[var(--text-muted)] mb-2">Disks</h2>
-        <div className="rounded-lg border border-[var(--border)] bg-[var(--surface)] divide-y divide-[var(--border)]">
-          {latest.disks.map((d) => {
-            const used = d.total_bytes - d.available_bytes;
-            const pct = d.total_bytes > 0 ? (used / d.total_bytes) * 100 : 0;
-            return (
-              <div key={d.mount_point} className="px-4 py-2.5 flex items-center gap-4">
-                <div className="w-40 truncate text-sm font-mono">{d.mount_point}</div>
-                <div className="flex-1">
-                  <div className="h-1.5 w-full rounded-full bg-[var(--border)] overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-[var(--status-pending)]"
-                      style={{ width: `${Math.min(100, pct)}%` }}
-                    />
-                  </div>
-                </div>
-                <div className="w-40 text-right text-xs font-mono text-[var(--text-muted)] tabular">
-                  {formatBytes(used)} / {formatBytes(d.total_bytes)}
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      </div>
-
+      <section className="space-y-3">
+        <h2 className="section-title">disks</h2>
+        <DiskList disks={latest.disks} />
+      </section>
     </div>
   );
 }

@@ -20,48 +20,31 @@ export function LoginScreen({
   }
 
   return (
-    <div className="flex h-screen items-center justify-center">
-      <form
-        onSubmit={handleSubmit}
-        className="w-full max-w-xs rounded-lg border border-[var(--border)] bg-[var(--surface)] p-6"
-      >
-        <h1 className="text-lg font-semibold mb-1">Shawk</h1>
-        <p className="text-sm text-[var(--text-muted)] mb-5">
-          Sign in with your server account.
-        </p>
-
-        <label className="block text-xs text-[var(--text-muted)] mb-1">
-          Username
-        </label>
-        <input
-          autoFocus
-          value={username}
-          onChange={(e) => setUsername(e.target.value)}
-          className="w-full mb-3 rounded-md bg-[var(--surface-raised)] border border-[var(--border)] px-3 py-2 text-sm font-mono outline-none focus:border-[var(--text-muted)]"
-        />
-
-        <label className="block text-xs text-[var(--text-muted)] mb-1">
-          Password
-        </label>
-        <input
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          className="w-full mb-4 rounded-md bg-[var(--surface-raised)] border border-[var(--border)] px-3 py-2 text-sm font-mono outline-none focus:border-[var(--text-muted)]"
-        />
-
+    <main className="flex min-h-screen items-center justify-center p-4">
+      <form onSubmit={handleSubmit} className="card w-full max-w-xs space-y-4 !p-6">
+        <div>
+          <h1>
+            shawk<span className="text-accent">.</span>
+          </h1>
+          <p className="text-sm text-muted">Sign in with your server account.</p>
+        </div>
+        <div>
+          <label className="label" htmlFor="username">username</label>
+          <input id="username" autoFocus autoComplete="username" value={username}
+            onChange={(e) => setUsername(e.target.value)} className="input font-mono" />
+        </div>
+        <div>
+          <label className="label" htmlFor="password">password</label>
+          <input id="password" type="password" autoComplete="current-password" value={password}
+            onChange={(e) => setPassword(e.target.value)} className="input font-mono" />
+        </div>
         {error && (
-          <p className="text-xs text-[var(--status-offline)] mb-3">{error}</p>
+          <p role="alert" className="font-mono text-xs text-danger">✕ {error}</p>
         )}
-
-        <button
-          type="submit"
-          disabled={loading || !username || !password}
-          className="w-full rounded-md bg-[var(--status-online)] text-[#08110c] font-medium text-sm py-2 disabled:opacity-40 transition-opacity"
-        >
+        <button type="submit" disabled={loading || !username || !password} className="btn btn-primary w-full">
           {loading ? "Signing in…" : "Sign in"}
         </button>
       </form>
-    </div>
+    </main>
   );
 }
