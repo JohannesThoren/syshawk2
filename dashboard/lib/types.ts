@@ -46,6 +46,7 @@ export interface LoadAverage {
 }
 
 export interface Snapshot {
+  temperatures?: { label: string; celsius: number }[];
   services?: { name: string; up: boolean; state: string }[];
   hostname: string;
   timestamp: string;

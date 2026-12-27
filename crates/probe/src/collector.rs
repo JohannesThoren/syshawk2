@@ -1,7 +1,9 @@
 use chrono::Utc;
-use shawk_common::{CpuInfo, DiskInfo, LoadAverage, MemoryInfo, NetworkInfo, ProcessInfo, Snapshot};
+use shawk_common::{
+    CpuInfo, DiskInfo, LoadAverage, MemoryInfo, NetworkInfo, ProcessInfo, Snapshot, Temperature,
+};
 use std::collections::HashMap;
-use sysinfo::{Disks, Networks, System};
+use sysinfo::{Components, Disks, Networks, System};
 
 /// Keeps sysinfo's stateful handles alive across collections so that
 /// per-tick deltas (CPU %, network throughput) are meaningful.
@@ -9,6 +11,7 @@ pub struct Collector {
     system: System,
     disks: Disks,
     networks: Networks,
+    components: Components,
     prev_net_totals: HashMap<String, (u64, u64)>,
     top_processes: usize,
 }
@@ -21,6 +24,7 @@ impl Collector {
             system,
             disks: Disks::new_with_refreshed_list(),
             networks: Networks::new_with_refreshed_list(),
+            components: Components::new_with_refreshed_list(),
             prev_net_totals: HashMap::new(),
             top_processes,
         }
@@ -32,6 +36,7 @@ impl Collector {
         self.system.refresh_processes(sysinfo::ProcessesToUpdate::All, true);
         self.disks.refresh();
         self.networks.refresh();
+        self.components.refresh();
 
         let cpus = self.system.cpus();
         let per_core: Vec<f32> = cpus.iter().map(|c| c.cpu_usage()).collect();
@@ -111,6 +116,15 @@ impl Collector {
 
         let load = System::load_average();
 
+        // A sensor without a reading gives NaN or zero.
+        let temperatures = self
+            .components
+            .iter()
+            .filter(|c| c.temperature().is_finite() && c.temperature() > 0.0)
+            .take(64)
+            .map(|c| Temperature { label: c.label().to_string(), celsius: c.temperature() })
+            .collect();
+
         Snapshot {
             hostname: System::host_name().unwrap_or_else(|| "unknown".to_string()),
             timestamp: Utc::now(),
@@ -123,6 +137,7 @@ impl Collector {
             process_names,
             // Filled in by the caller: asking systemd and Docker is async.
             services: Vec::new(),
+            temperatures,
             load_average: LoadAverage {
                 one: load.one,
                 five: load.five,

@@ -84,8 +84,13 @@ fn detail(f: &mut Frame, area: Rect, app: &App) {
     let up = s.uptime_secs;
     f.render_widget(
         Line::from(format!(
-            " {} · {} · load {:.2} · up {}d {}h{}",
+            " {} · {} · load {:.2} · up {}d {}h{}{}",
             s.hostname, s.cpu.brand, s.load_average.one, up / 86400, up % 86400 / 3600,
+            s.temperatures
+                .iter()
+                .map(|t| t.celsius)
+                .reduce(f32::max)
+                .map_or(String::new(), |c| format!(" · {c:.0}°C")),
             match s.services.iter().filter(|s| !s.up).count() {
                 0 => String::new(),
                 n => format!(" · {n} services down"),

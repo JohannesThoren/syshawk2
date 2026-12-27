@@ -36,6 +36,7 @@ pub struct SnapshotRow {
     pub load5: f64,
     pub load15: f64,
     pub services: Json,
+    pub temperatures: Json,
 }
 
 impl SnapshotRow {
@@ -61,6 +62,7 @@ impl SnapshotRow {
             processes: serde_json::from_value::<Vec<ProcessInfo>>(self.processes)?,
             process_names: Vec::new(),
             services: serde_json::from_value(self.services)?,
+            temperatures: serde_json::from_value(self.temperatures)?,
             load_average: LoadAverage {
                 one: self.load1,
                 five: self.load5,
@@ -117,8 +119,8 @@ pub async fn insert_snapshot(pool: &PgPool, probe_id: Uuid, s: &Snapshot) -> sql
             time, probe_id, hostname, uptime_secs,
             cpu_global_pct, cpu_per_core_pct, cpu_core_count, cpu_brand,
             mem_total_bytes, mem_used_bytes, swap_total_bytes, swap_used_bytes,
-            disks, network, processes, load1, load5, load15, services
-        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
+            disks, network, processes, load1, load5, load15, services, temperatures
+        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
         "#,
     )
     .bind(s.timestamp)
@@ -140,6 +142,7 @@ pub async fn insert_snapshot(pool: &PgPool, probe_id: Uuid, s: &Snapshot) -> sql
     .bind(s.load_average.five)
     .bind(s.load_average.fifteen)
     .bind(serde_json::to_value(&s.services).unwrap())
+    .bind(serde_json::to_value(&s.temperatures).unwrap())
     .execute(pool)
     .await?;
     Ok(())

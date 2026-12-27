@@ -86,6 +86,7 @@ impl Editor {
             rule(Target::Load, "load"),
             rule(Target::NetworkDown, "download"),
             rule(Target::NetworkUp, "upload"),
+            rule(Target::Temperature, "temp °C"),
             rule(Target::Disk, "disks"),
             rule(Target::Offline, "offline"),
         ];
@@ -354,7 +355,7 @@ mod tests {
     fn edits_the_default_within_bounds() {
         let mut e = editor();
         e.key(KeyCode::Left);
-        for _ in 0..7 {
+        for _ in 0..8 {
             e.key(KeyCode::Down);
         }
         for _ in 0..20 {
@@ -371,7 +372,7 @@ mod tests {
     fn gives_one_server_and_disk_its_own_rule_and_can_undo_it() {
         let mut e = editor();
         e.key(KeyCode::Tab);
-        for _ in 0..8 {
+        for _ in 0..9 {
             e.key(KeyCode::Down);
         }
         e.key(KeyCode::Char(' '));

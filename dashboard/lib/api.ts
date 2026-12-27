@@ -113,7 +113,7 @@ export interface AlertRule {
   after_secs: number;
 }
 
-export type AlertKind = "cpu" | "memory" | "disk" | "offline" | "swap" | "load" | "network_down" | "network_up";
+export type AlertKind = "cpu" | "memory" | "disk" | "offline" | "swap" | "load" | "network_down" | "network_up" | "temperature";
 
 export interface AlertOverrides extends Partial<Record<AlertKind, AlertRule>> {
   mounts?: Record<string, AlertRule>;

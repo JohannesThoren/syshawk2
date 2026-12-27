@@ -1,0 +1,1 @@
+ALTER TABLE snapshots ADD COLUMN IF NOT EXISTS temperatures JSONB NOT NULL DEFAULT '[]';

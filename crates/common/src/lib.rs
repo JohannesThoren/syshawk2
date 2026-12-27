@@ -20,6 +20,15 @@ pub struct Snapshot {
     /// systemd services and containers. Empty from older probes.
     #[serde(default)]
     pub services: Vec<ServiceInfo>,
+    /// Hardware sensors. Empty where there are none, as in most virtual machines.
+    #[serde(default)]
+    pub temperatures: Vec<Temperature>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Temperature {
+    pub label: String,
+    pub celsius: f32,
 }
 
 /// A service or container. `name` is what an alarm watches: `service:nginx` or

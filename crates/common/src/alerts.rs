@@ -47,6 +47,8 @@ pub enum Target {
     NetworkDown,
     /// Upload, MB/s.
     NetworkUp,
+    /// The hottest sensor, °C.
+    Temperature,
     /// One disk on one server, by mount point.
     Mount(String),
     /// A process that must be running on one server, by name.
@@ -58,6 +60,7 @@ impl Target {
     pub fn max(&self) -> f64 {
         match self {
             Target::Load => 1000.0,
+            Target::Temperature => 120.0,
             Target::NetworkDown | Target::NetworkUp => 100_000.0,
             _ => 100.0,
         }
@@ -67,6 +70,7 @@ impl Target {
         match self {
             Target::NetworkDown | Target::NetworkUp => "MB/s",
             Target::Offline | Target::Process(_) => "",
+            Target::Temperature => "°C",
             _ => "%",
         }
     }
@@ -88,6 +92,7 @@ pub struct Limits {
     pub load: Rule,
     pub network_down: Rule,
     pub network_up: Rule,
+    pub temperature: Rule,
 }
 
 impl Default for Limits {
@@ -101,6 +106,7 @@ impl Default for Limits {
             load: Rule::off(150.0, 300),
             network_down: Rule::off(100.0, 300),
             network_up: Rule::off(100.0, 300),
+            temperature: Rule::off(80.0, 300),
         }
     }
 }
@@ -123,6 +129,8 @@ pub struct Overrides {
     pub network_down: Option<Rule>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_up: Option<Rule>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub temperature: Option<Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub mounts: BTreeMap<String, Rule>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -186,6 +194,7 @@ impl AlertSettings {
             Target::Load => o.load,
             Target::NetworkDown => o.network_down,
             Target::NetworkUp => o.network_up,
+            Target::Temperature => o.temperature,
             Target::Mount(m) => o.mounts.get(m).copied(),
             Target::Process(p) => o.processes.get(p).copied(),
         }
@@ -209,6 +218,7 @@ impl AlertSettings {
             Target::Load => self.defaults.load,
             Target::NetworkDown => self.defaults.network_down,
             Target::NetworkUp => self.defaults.network_up,
+            Target::Temperature => self.defaults.temperature,
             Target::Mount(_) => self.rule(server, &Target::Disk),
             Target::Process(_) => Rule::new(0.0, 60),
         }
@@ -226,6 +236,7 @@ impl AlertSettings {
                 Target::Load => self.defaults.load = rule,
                 Target::NetworkDown => self.defaults.network_down = rule,
                 Target::NetworkUp => self.defaults.network_up = rule,
+                Target::Temperature => self.defaults.temperature = rule,
                 Target::Mount(_) | Target::Process(_) => {}
             }
             return;
@@ -240,6 +251,7 @@ impl AlertSettings {
             Target::Load => o.load = Some(rule),
             Target::NetworkDown => o.network_down = Some(rule),
             Target::NetworkUp => o.network_up = Some(rule),
+            Target::Temperature => o.temperature = Some(rule),
             Target::Mount(m) => {
                 o.mounts.insert(m.clone(), rule);
             }
@@ -261,6 +273,7 @@ impl AlertSettings {
             Target::Load => o.load = None,
             Target::NetworkDown => o.network_down = None,
             Target::NetworkUp => o.network_up = None,
+            Target::Temperature => o.temperature = None,
             Target::Mount(m) => {
                 o.mounts.remove(m);
             }
@@ -316,6 +329,7 @@ impl AlertSettings {
             && limits(Target::Load, &d.load)
             && limits(Target::NetworkDown, &d.network_down)
             && limits(Target::NetworkUp, &d.network_up)
+            && limits(Target::Temperature, &d.temperature)
             && offline(&d.offline)
             && addresses(&self.mail.recipients)
             && (self.mail.remind_after_secs == 0
@@ -328,6 +342,7 @@ impl AlertSettings {
                     (Target::Disk, o.disk),
                     (Target::Swap, o.swap),
                     (Target::Load, o.load),
+                    (Target::Temperature, o.temperature),
                     (Target::NetworkDown, o.network_down),
                     (Target::NetworkUp, o.network_up),
                 ]

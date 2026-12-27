@@ -38,6 +38,7 @@ mod fixtures {
             processes: vec![ProcessInfo { pid: 1, name: "postgres".into(), cpu_usage_pct: 3.0, memory_bytes: G, status: "Run".into() }],
             process_names: Vec::new(),
             services: Vec::new(),
+            temperatures: Vec::new(),
             load_average: LoadAverage { one: 0.8, five: 0.7, fifteen: 0.6 },
         }
     }

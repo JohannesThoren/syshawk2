@@ -140,6 +140,7 @@ fn alarm_key(target: &Target) -> String {
         Target::Load => "load".into(),
         Target::NetworkDown => "network_down".into(),
         Target::NetworkUp => "network_up".into(),
+        Target::Temperature => "temperature".into(),
         Target::Mount(m) => format!("disk:{m}"),
         Target::Process(p) if p.starts_with("service:") || p.starts_with("docker:") => p.clone(),
         Target::Process(p) => format!("process:{p}"),
@@ -440,6 +441,10 @@ fn readings(s: &Snapshot, live: Option<&Live>) -> Vec<(Target, String, f64)> {
     if let Some((down, up)) = live.and_then(|l| l.bytes_per_sec) {
         out.push((Target::NetworkDown, "nedladdning".to_string(), down / 1_000_000.0));
         out.push((Target::NetworkUp, "uppladdning".to_string(), up / 1_000_000.0));
+    }
+    let hottest = s.temperatures.iter().map(|t| t.celsius as f64).reduce(f64::max);
+    if let Some(celsius) = hottest {
+        out.push((Target::Temperature, "temperatur".to_string(), celsius));
     }
     for d in s.disks.iter().filter(|d| !d.is_removable) {
         let used = d.total_bytes.saturating_sub(d.available_bytes);

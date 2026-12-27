@@ -216,6 +216,17 @@ export function ServerDetail({ probe }: { probe: ProbeSummary }) {
           onClose={() => setOpenMetric(null)}
         />
       )}
+      {!!latest.temperatures?.length && (
+        <section className="space-y-3">
+          <h2 className="section-title">temperatures</h2>
+          <ul className="flex flex-wrap gap-2">
+            {latest.temperatures.map((t, i) => (
+              <li key={`${t.label}-${i}`} className="badge tabular">{t.label} {t.celsius.toFixed(0)} °C</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
       {!!latest.services?.length && <ServiceList services={latest.services} />}
 
       <section className="space-y-3">

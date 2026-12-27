@@ -12,6 +12,7 @@ const KINDS: { kind: AlertKind; label: string; unit: string; max: number }[] = [
   { kind: "load", label: "Load", unit: "%", max: 1000 },
   { kind: "network_down", label: "Download", unit: "MB/s", max: 100000 },
   { kind: "network_up", label: "Upload", unit: "MB/s", max: 100000 },
+  { kind: "temperature", label: "Temperature", unit: "°C", max: 120 },
   { kind: "disk", label: "Disks", unit: "%", max: 100 },
   { kind: "offline", label: "Offline", unit: "", max: 0 },
 ];
