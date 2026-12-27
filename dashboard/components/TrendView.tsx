@@ -10,7 +10,7 @@ const percent = (v: number) => `${v.toFixed(0)}%`;
 const rate = (v: number) => `${formatBytes(v)}/s`;
 
 interface Series {
-  key: keyof TrendPoint;
+  key: "cpu" | "mem" | "disk" | "rx" | "tx";
   name: string;
   color: string;
 }
@@ -23,11 +23,24 @@ function Chart({ title, points, series, format, max, label }: {
   max?: number;
   label: (time: string) => string;
 }) {
+  // Lowest then highest within every period, so the line shows the whole swing.
+  const data = points.flatMap((p, i) => {
+    const next = points[i + 1];
+    const step = next ? Date.parse(next.time) - Date.parse(p.time) : 0;
+    const middle = new Date(Date.parse(p.time) + step / 2).toISOString();
+    const low: Record<string, string | number | null> = { time: p.time };
+    const high: Record<string, string | number | null> = { time: middle };
+    for (const s of series) {
+      low[s.key] = p.low[s.key];
+      high[s.key] = p[s.key];
+    }
+    return [low, high];
+  });
   return (
     <div className="card">
       <h3 className="label">{title}</h3>
       <ResponsiveContainer width="100%" height={180}>
-        <AreaChart data={points} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
+        <AreaChart data={data} margin={{ top: 4, right: 4, bottom: 0, left: 0 }}>
           <CartesianGrid stroke="var(--lg-line)" strokeDasharray="3 3" vertical={false} />
           <XAxis dataKey="time" tickFormatter={label} minTickGap={50} tickLine={false}
             tick={{ fill: "var(--lg-muted)", fontSize: 11 }} axisLine={{ stroke: "var(--lg-line)" }} />
@@ -36,7 +49,7 @@ function Chart({ title, points, series, format, max, label }: {
           <Tooltip labelFormatter={(t) => label(String(t))} formatter={(v) => format(Number(v))}
             contentStyle={{ background: "var(--lg-surface)", border: "1px solid var(--lg-line)", fontSize: 12 }} />
           {series.map((s) => (
-            <Area key={s.key} dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={1.5}
+            <Area key={s.key} dataKey={s.key} name={s.name} stroke={s.color} strokeWidth={1}
               fill={s.color} fillOpacity={0.15} dot={false} isAnimationActive={false} />
           ))}
         </AreaChart>
@@ -82,21 +95,21 @@ export function TrendView({ probeId, range }: { probeId: string; range: TrendRan
 
   return (
     <div className="space-y-4">
-      <p className="font-mono text-xs text-muted">The highest value in each period. Gaps: no data.</p>
+      <p className="font-mono text-xs text-muted">Lowest and highest value in each period. Gaps: no data.</p>
       <Chart {...shared} title="cpu" max={100} format={percent} series={[
-        { key: "cpu", name: "peak", color: "var(--lg-accent)" },
+        { key: "cpu", name: "value", color: "var(--lg-accent)" },
       ]} />
       <Chart {...shared} title="memory" max={100} format={percent} series={[
-        { key: "mem", name: "peak", color: "var(--lg-accent)" },
+        { key: "mem", name: "value", color: "var(--lg-accent)" },
       ]} />
       <Chart {...shared} title="disk" max={100} format={percent} series={[
-        { key: "disk", name: "peak", color: "var(--lg-accent)" },
+        { key: "disk", name: "value", color: "var(--lg-accent)" },
       ]} />
       <Chart {...shared} title="download" format={rate} series={[
-        { key: "rx", name: "peak", color: "var(--lg-info)" },
+        { key: "rx", name: "value", color: "var(--lg-info)" },
       ]} />
       <Chart {...shared} title="upload" format={rate} series={[
-        { key: "tx", name: "peak", color: "var(--lg-accent)" },
+        { key: "tx", name: "value", color: "var(--lg-accent)" },
       ]} />
     </div>
   );

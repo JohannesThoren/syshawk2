@@ -155,6 +155,7 @@ export interface TrendPoint {
   disk: number | null;
   rx: number | null;
   tx: number | null;
+  low: { cpu: number | null; mem: number | null; disk: number | null; rx: number | null; tx: number | null };
 }
 
 export async function fetchTrend(probeId: string, range: TrendRange): Promise<TrendPoint[]> {

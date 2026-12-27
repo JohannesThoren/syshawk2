@@ -39,7 +39,8 @@ impl Range {
     }
 }
 
-/// The highest value within a bucket; averages would hide spikes. Percent, and bytes per second.
+/// One extreme (highest or lowest) within a bucket, never an average.
+/// Percent, and bytes per second.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct TrendValues {
     pub cpu: Option<f64>,
@@ -57,4 +58,7 @@ pub struct TrendPoint {
     /// All empty when the probe sent nothing.
     #[serde(flatten)]
     pub values: TrendValues,
+    /// The lowest values, so that graphs can show the full swing.
+    #[serde(default)]
+    pub low: TrendValues,
 }

@@ -148,14 +148,21 @@ fn trends(f: &mut Frame, area: Rect, app: &App, range: Range) {
     let series = |pick: fn(&TrendValues) -> Option<f64>| -> Vec<f64> {
         app.trend.iter().map(|p| pick(&p.values).unwrap_or(0.0)).collect()
     };
+    let lows = |pick: fn(&TrendValues) -> Option<f64>| -> Vec<f64> {
+        app.trend.iter().map(|p| pick(&p.low).unwrap_or(0.0)).collect()
+    };
     let top = |v: &[f64]| v.iter().copied().fold(0.0, f64::max);
-    for (area, title, peaks, color) in [
-        (cpu, "cpu", series(|v| v.cpu), Color::Green),
-        (mem, "mem", series(|v| v.mem), Color::Yellow),
-        (disk, "disk", series(|v| v.disk), Color::Magenta),
+    // One value per column, inside the border.
+    let width = area.width.saturating_sub(2) as usize;
+    for (area, title, pick, color) in [
+        (cpu, "cpu", (|v| v.cpu) as fn(&TrendValues) -> Option<f64>, Color::Green),
+        (mem, "mem", |v| v.mem, Color::Yellow),
+        (disk, "disk", |v| v.disk, Color::Magenta),
     ] {
+        let peaks = series(pick);
         let block = Block::bordered().title(format!("{title} · top {:.0}%", top(&peaks)));
-        filled(f, area, block, 0.0, 100.0, vec![(peaks, 1.0, color)]);
+        let line = swing(&lows(pick), &peaks, width);
+        filled(f, area, block, 0.0, 100.0, vec![(line, 1.0, color)]);
     }
     let (rx, tx) = (series(|v| v.rx), series(|v| v.tx));
     let peak = top(&rx).max(top(&tx)).max(1.0);
@@ -164,7 +171,28 @@ fn trends(f: &mut Frame, area: Rect, app: &App, range: Range) {
         Span::styled(format!("↓ top {}/s ", bytes(top(&rx))), Style::new().fg(DOWN)),
         Span::styled(format!("↑ top {}/s", bytes(top(&tx))), Style::new().fg(UP)),
     ]));
-    filled(f, network, block, -peak, peak, vec![(rx, 1.0, DOWN), (tx, -1.0, UP)]);
+    let down = swing(&lows(|v| v.rx), &rx, width);
+    let up = swing(&lows(|v| v.tx), &tx, width);
+    filled(f, network, block, -peak, peak, vec![(down, 1.0, DOWN), (up, -1.0, UP)]);
+}
+
+/// History columns alternate between the highest and the lowest value of their
+/// period, so the graph shows the whole swing instead of a smooth outline.
+fn swing(low: &[f64], high: &[f64], width: usize) -> Vec<f64> {
+    if high.is_empty() {
+        return Vec::new();
+    }
+    (0..width)
+        .map(|col| {
+            let from = col * high.len() / width;
+            let to = ((col + 1) * high.len() / width).max(from + 1);
+            if col % 2 == 0 {
+                high[from..to].iter().copied().fold(0.0, f64::max)
+            } else {
+                low[from..to].iter().copied().fold(f64::INFINITY, f64::min)
+            }
+        })
+        .collect()
 }
 
 /// Fills the whole width with the series, keeping the highest value per column
@@ -287,6 +315,7 @@ mod tests {
         app.trend = vec![shawk_common::TrendPoint {
             time: chrono::Utc::now(),
             values: TrendValues { cpu: Some(81.0), ..Default::default() },
+            low: TrendValues::default(),
         }];
         let s = screen(&app, 80, 24);
         assert!(s.contains("last 24h") && s.contains("cpu · top 81%"), "{s}");
@@ -297,6 +326,8 @@ mod tests {
         assert_eq!(app.range, None);
         assert_eq!(columns(&[1.0, 9.0, 2.0, 3.0], 2), [9.0, 3.0]);
         assert_eq!(columns(&[1.0, 2.0], 4), [1.0, 1.0, 2.0, 2.0]);
+        assert_eq!(swing(&[1.0, 2.0], &[8.0, 9.0], 4), [8.0, 1.0, 9.0, 2.0]);
+        assert_eq!(swing(&[1.0, 2.0, 3.0, 4.0], &[5.0, 6.0, 7.0, 8.0], 2), [6.0, 3.0]);
     }
 
     #[test]
