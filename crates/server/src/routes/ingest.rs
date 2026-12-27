@@ -76,7 +76,7 @@ mod tests {
     async fn oversized_snapshots_are_refused() {
         let pool = sqlx::PgPool::connect_lazy("postgres://x:x@localhost/x").unwrap();
         let state = Arc::new(AppState::new(
-            pool, String::new(), "g".into(), "http://localhost".parse().unwrap(), vec![],
+            pool, String::new(), "http://localhost".parse().unwrap(), vec![],
         ));
         let app = Router::new().route("/api/ingest", route()).with_state(state);
         let res = app

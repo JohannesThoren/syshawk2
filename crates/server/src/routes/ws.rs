@@ -30,13 +30,21 @@ pub async fn ws_handler(
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>, token: String) {
     let mut rx = state.events.subscribe();
+    // A removed account or a new password must also end an open socket.
+    let every = std::time::Duration::from_secs(30);
+    let mut recheck = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     loop {
         tokio::select! {
+            _ = recheck.tick() => {
+                if state.session_user(&token).await.is_none() {
+                    break;
+                }
+            }
             event = rx.recv() => {
                 match event {
                     Ok(ev) => {
                         // Logout or expiry must also end an already open socket.
-                        if state.sessions.validate(&token).is_none() {
+                        if state.sessions.get(&token).is_none() {
                             break;
                         }
                         let Ok(text) = serde_json::to_string(&ev) else { continue };
@@ -71,9 +79,9 @@ mod tests {
         let pool = sqlx::PgPool::connect_lazy("postgres://x:x@localhost/x").unwrap();
         let origin = "http://localhost:3030";
         let state = Arc::new(AppState::new(
-            pool, String::new(), "g".into(), origin.parse().unwrap(), vec![],
+            pool, String::new(), origin.parse().unwrap(), vec![],
         ));
-        let token = state.sessions.create("a");
+        let token = state.sessions.create("a", "x");
         let app = axum::Router::new()
             .route("/ws", axum::routing::get(ws_handler))
             .with_state(state.clone());

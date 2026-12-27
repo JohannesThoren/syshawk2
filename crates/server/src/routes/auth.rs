@@ -1,4 +1,4 @@
-use crate::{login_limit::client_ip, state::AppState, system_auth};
+use crate::{login_limit::client_ip, state::AppState, users};
 use axum::{
     extract::{ConnectInfo, State},
     http::{HeaderMap, StatusCode},
@@ -48,7 +48,7 @@ pub async fn login(
     }
 
     let ip = client_ip(peer.ip(), &headers, &state.trusted_proxies);
-    // Linux usernames are short; don't store or log arbitrarily long input.
+    // Usernames are short; don't store or log arbitrarily long input.
     if username.len() > 64 {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -57,25 +57,26 @@ pub async fn login(
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
 
-    // Run blocking PAM/NSS calls off the async runtime.
-    let check_username = username.clone();
-    let password = req.password.clone();
-    let group = state.required_group.clone();
-    let authorized = tokio::task::spawn_blocking(move || {
-        system_auth::verify_password(&check_username, &password)
-            && system_auth::is_member_of(&check_username, &group)
-    })
-    .await
-    .unwrap_or(false);
+    let stored = users::password_hash_of(&state.pool, &username)
+        .await
+        .map_err(|e| {
+            tracing::error!(error = %e, "database error");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })?;
+    // Argon2 is deliberately slow: keep it off the async runtime.
+    let (password, hash) = (req.password, stored.clone());
+    let authorized = tokio::task::spawn_blocking(move || users::verify(&password, hash.as_deref()))
+        .await
+        .unwrap_or(false);
 
-    if !authorized {
+    let Some(stamp) = stored.filter(|_| authorized) else {
         tracing::warn!(user = ?username, %ip, "login failed");
         return Err(StatusCode::UNAUTHORIZED);
-    }
+    };
 
     state.login_limiter.succeeded(&username, ip);
 
-    let token = state.sessions.create(&username);
+    let token = state.sessions.create(&username, &stamp);
     let cookie = session_cookie(token);
 
     Ok((jar.add(cookie), Json(MeResponse { username })))
@@ -96,9 +97,11 @@ pub async fn me(
     jar: CookieJar,
 ) -> Result<Json<MeResponse>, StatusCode> {
     let token = jar.get(SESSION_COOKIE).map(|c| c.value().to_string());
-    let username = token
-        .and_then(|t| state.sessions.validate(&t))
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let username = match token {
+        Some(token) => state.session_user(&token).await,
+        None => None,
+    }
+    .ok_or(StatusCode::UNAUTHORIZED)?;
     Ok(Json(MeResponse { username }))
 }
 

@@ -25,7 +25,6 @@ services:
     environment:
       DATABASE_URL: postgres://shawk:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/shawk
       ADMIN_TOKEN: ${ADMIN_TOKEN:?set ADMIN_TOKEN in .env}
-      DASHBOARD_GROUP: ${DASHBOARD_GROUP:-syshawk}
       BIND_ADDR: 0.0.0.0:8080
       DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:?set DASHBOARD_ORIGIN in .env}
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
@@ -46,26 +45,11 @@ services:
       - "host.docker.internal:host-gateway"
     ports:
       - "${HOST_BIND:-127.0.0.1}:8088:8080"
-    # Dashboard login authenticates against the HOST's Linux accounts, so
-    # the container needs the host's user/group/shadow databases and PAM
-    # config mounted in read-only, plus permission to read shadow entries.
-    volumes:
-      - /etc/passwd:/etc/passwd:ro
-      - /etc/group:/etc/group:ro
-      - /etc/shadow:/etc/shadow:ro
-      - /etc/gshadow:/etc/gshadow:ro
-      - /etc/pam.d:/etc/pam.d:ro
-      - /etc/nsswitch.conf:/etc/nsswitch.conf:ro
-    group_add:
-      - shadow
     read_only: true
     tmpfs:
       - /tmp
     cap_drop:
       - ALL
-    # PAM writes a kernel audit record on login and fails without this.
-    cap_add:
-      - AUDIT_WRITE
     security_opt:
       - no-new-privileges:true
 

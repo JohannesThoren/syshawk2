@@ -26,7 +26,7 @@ export function LoginScreen({
           <h1>
             shawk<span className="text-accent">.</span>
           </h1>
-          <p className="text-sm text-muted">Sign in with your server account.</p>
+          <p className="text-sm text-muted">Sign in with your shawk account.</p>
         </div>
         <div>
           <label className="label" htmlFor="username">username</label>

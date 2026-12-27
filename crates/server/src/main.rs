@@ -9,7 +9,7 @@ mod rollup;
 mod routes;
 mod session;
 mod state;
-mod system_auth;
+mod users;
 
 use axum::{
     http::Method,
@@ -37,12 +37,19 @@ async fn main() -> anyhow::Result<()> {
 
     let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://shawk:shawk@localhost:5432/shawk".to_string());
+    // Account commands run and exit; they need nothing but the database.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if !args.is_empty() {
+        let pool = PgPoolOptions::new().connect(&database_url).await?;
+        sqlx::migrate!("./migrations").run(&pool).await?;
+        return users::command(&pool, &args).await;
+    }
+
     let mut admin_token = std::env::var("ADMIN_TOKEN").unwrap_or_default();
     if !auth::usable_admin_token(&admin_token) {
         tracing::warn!("ADMIN_TOKEN is unset, a placeholder or shorter than 16 characters - probe registration and removal are disabled");
         admin_token.clear();
     }
-    let required_group = std::env::var("DASHBOARD_GROUP").unwrap_or_else(|_| "syshawk".to_string());
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
 
     let allowed_origin = origin::parse_origin(
@@ -75,7 +82,6 @@ async fn main() -> anyhow::Result<()> {
     let mut state = AppState::new(
         pool,
         admin_token,
-        required_group.clone(),
         allowed_origin.clone(),
         trusted_proxies,
     );
@@ -83,7 +89,9 @@ async fn main() -> anyhow::Result<()> {
     state.webhook_configured = webhook.is_some();
     *state.alert_settings.write().unwrap() = settings;
     let state = Arc::new(state);
-    info!(group = %required_group, "dashboard access restricted to this host group");
+    if users::list(&state.pool).await?.is_empty() {
+        tracing::warn!("no dashboard account yet - create one with: shawk-server adduser <name>");
+    }
 
     tokio::spawn(offline_sweep::run(state.clone()));
     tokio::spawn(rollup::run(state.clone()));

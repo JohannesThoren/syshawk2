@@ -12,8 +12,6 @@ pub struct AppState {
     /// Simple shared-secret admin auth for probe registration. Set via ADMIN_TOKEN env var.
     pub admin_token: String,
     pub sessions: std::sync::Arc<SessionStore>,
-    /// Host group whose members may log into the dashboard.
-    pub required_group: String,
     /// The only browser origin allowed to talk to the dashboard API.
     pub allowed_origin: HeaderValue,
     pub login_limiter: std::sync::Arc<LoginLimiter>,
@@ -30,7 +28,6 @@ impl AppState {
     pub fn new(
         pool: PgPool,
         admin_token: String,
-        required_group: String,
         allowed_origin: HeaderValue,
         trusted_proxies: Vec<IpAddr>,
     ) -> Self {
@@ -40,7 +37,6 @@ impl AppState {
             events: tx,
             admin_token,
             sessions: std::sync::Arc::new(SessionStore::new()),
-            required_group,
             allowed_origin,
             login_limiter: Default::default(),
             trusted_proxies,
@@ -48,6 +44,24 @@ impl AppState {
             alert_settings: Default::default(),
             mail_configured: false,
             webhook_configured: false,
+        }
+    }
+}
+
+impl AppState {
+    /// The signed-in user, unless the account was removed or got a new password.
+    pub async fn session_user(&self, token: &str) -> Option<String> {
+        let session = self.sessions.get(token)?;
+        match crate::users::password_hash_of(&self.pool, &session.username).await {
+            Ok(Some(hash)) if hash == session.stamp => Some(session.username),
+            Ok(_) => {
+                self.sessions.revoke(token);
+                None
+            }
+            Err(e) => {
+                tracing::error!(error = %e, "database error");
+                None
+            }
         }
     }
 }

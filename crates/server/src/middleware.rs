@@ -22,7 +22,7 @@ pub async fn require_session(
         .map(|c| c.value().to_string())
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
-    if state.sessions.validate(&token).is_none() {
+    if state.session_user(&token).await.is_none() {
         return Err(StatusCode::UNAUTHORIZED);
     }
 

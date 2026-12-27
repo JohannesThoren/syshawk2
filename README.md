@@ -2,7 +2,7 @@
 
 A spiritual successor to [syshawk](https://github.com/JohannesThoren/syshawk):
 a probe + server + dashboard for monitoring your own servers, with a
-dashboard login gated by a host Linux group.
+its own dashboard accounts.
 
 ## Components
 
@@ -11,9 +11,8 @@ dashboard login gated by a host Linux group.
   processes) and pushes them to the server over HTTPS. Runs as a systemd
   service on each monitored machine.
 - `crates/server` — receives snapshots, stores them in Postgres/TimescaleDB,
-  detects when a probe goes silent, authenticates dashboard logins against
-  host Linux accounts (PAM) gated by group membership, and serves a
-  REST + WebSocket API.
+  detects when a probe goes silent, signs dashboard users in against its own
+  accounts, and serves a REST + WebSocket API.
 - `dashboard/` — Next.js dashboard: login screen, live server list,
   per-server metrics with sparkline history and a top-processes table.
 
@@ -23,39 +22,31 @@ Probes push snapshots to the server rather than the server polling them.
 Monitored machines only need outbound HTTPS - no inbound ports to open.
 A missed heartbeat (no snapshot for 30s) marks a probe offline.
 
-## Dashboard access control
+## Dashboard accounts
 
-Dashboard login authenticates against the host's own Linux accounts via
-PAM (the same accounts used for SSH/console login on the machine running
-`shawk-server`), and additionally requires the user to be a member of a
-specific group - `syshawk` by default, overridable via `DASHBOARD_GROUP`.
-
-This means `shawk-server` needs permission to read shadow entries, which
-in practice means running it as root or granting it the `shadow` group
-(e.g. via a systemd `SupplementaryGroups=shadow` directive) - same
-approach as the docker-manager app.
-
-To grant someone dashboard access on the host running the server:
+The dashboard has its own accounts, stored in the database with argon2 password
+hashes. Nobody can sign in until you create one. With Docker Compose:
 
 ```bash
-sudo groupadd syshawk        # first time only
-sudo usermod -aG syshawk someuser
+docker compose exec server /app/shawk-server adduser yourname
 ```
 
-**If running via Docker Compose, restart the `server` container after any
-change to `/etc/passwd`, `/etc/group`, or `/etc/shadow`** - `groupadd`/
-`usermod` write a new file and atomically swap it in rather than editing
-in place, and Docker's per-file bind mount keeps pointing at the old
-file's inode from when the container started. Until you restart, the
-container won't see the change (you'll see `group does not exist on
-this host` in the server logs if this happens):
+Without Docker, set `DATABASE_URL` and run `shawk-server adduser yourname`.
+The command asks for the password (at least 10 characters). Run it again for
+the same name to change the password.
 
 ```bash
-docker compose restart server
+shawk-server users             # list accounts
+shawk-server deluser yourname  # remove one
 ```
 
-Sessions are in-memory and cookie-based (12h expiry); restarting
-`shawk-server` logs everyone out.
+Removing an account or changing its password ends its sessions. Sessions are
+in-memory and cookie-based (12h expiry); restarting `shawk-server` logs
+everyone out.
+
+**Upgrading from a version that used the server's Linux accounts:** create an
+account as above. `DASHBOARD_GROUP` in `.env` is no longer used, and the server
+no longer reads `/etc/shadow`.
 
 ## Running it with Docker Compose
 
@@ -65,7 +56,7 @@ close to how this is meant to be deployed on a real box.
 ```bash
 cp .env.example .env
 # edit .env: set POSTGRES_PASSWORD, ADMIN_TOKEN (openssl rand -hex 32), DASHBOARD_ORIGIN,
-# DASHBOARD_GROUP, and PUBLIC_API_URL (see the comments in .env.example -
+# and PUBLIC_API_URL (see the comments in .env.example -
 # PUBLIC_API_URL must be reachable from the *browser*, not just the
 # compose network)
 
@@ -76,15 +67,6 @@ This starts three containers: `db` (Postgres + TimescaleDB, migrations
 run automatically), `server`, and `dashboard`. The dashboard is on
 `:3030`, the API on `:8088` (both bound to `127.0.0.1` by default - put
 your reverse proxy in front for real access).
-
-**Dashboard login requires the `server` container to read the host's
-`/etc/passwd`/`/etc/shadow`/`/etc/group`/`/etc/pam.d`**, which
-`docker-compose.yml` already mounts in read-only, plus adds the container
-to the host's `shadow` group so it can actually read shadow entries. This
-means `docker compose` needs to run as a user that can add that group
-mapping (root, or rootless Docker configured accordingly) - same
-constraint as running `shawk-server` directly, just via a bind mount
-instead of `SupplementaryGroups=`.
 
 Register a probe the same way as below, against the server's URL (from another
 machine, `http://<host>:8088` needs `HOST_BIND` set).
@@ -138,14 +120,13 @@ docker run -d --name shawk-db \
 ```bash
 export DATABASE_URL="postgres://shawk:shawk@localhost:5432/shawk"
 export ADMIN_TOKEN="$(openssl rand -hex 32)"  # at least 16 characters
-export DASHBOARD_GROUP="syshawk"        # host group allowed to log in
 export BIND_ADDR="0.0.0.0:8080"
 export DASHBOARD_ORIGIN="http://localhost:3000"  # required
 cargo run -p shawk-server
 ```
 
 Migrations (hypertable + 30-day retention policy) run automatically.
-Note: needs shadow-read access for login to work - see above.
+Create your account with `cargo run -p shawk-server -- adduser yourname`.
 
 ### 3. Register a probe
 
@@ -221,8 +202,7 @@ dashboard and API behind the same public hostname via your reverse proxy
 (e.g. `/` -> dashboard, `/api/*` -> shawk-server) so this isn't a concern
 and cookies stay first-party.
 
-Log in with any account on the server's host that's a member of the
-`syshawk` group.
+Log in with a dashboard account (see "Dashboard accounts").
 
 ## Terminal dashboard
 

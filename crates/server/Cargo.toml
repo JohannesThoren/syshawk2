@@ -19,8 +19,8 @@ sqlx = { version = "0.8", features = ["runtime-tokio", "postgres", "chrono", "uu
 sha2 = "0.10"
 rand = "0.8"
 hex = "0.4"
-pam = "0.8"
-uzers = "0.12"
+argon2 = "0.5"
+rpassword = "7"
 axum-extra = { version = "0.9", features = ["cookie"] }
 time = "0.3"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }

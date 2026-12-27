@@ -44,7 +44,7 @@ impl Client {
             .context("could not reach the server")?;
         match res.status() {
             s if s.is_success() => {}
-            StatusCode::UNAUTHORIZED => bail!("wrong username or password, or not in the dashboard group"),
+            StatusCode::UNAUTHORIZED => bail!("wrong username or password"),
             StatusCode::TOO_MANY_REQUESTS => bail!("too many attempts, wait 15 minutes"),
             s => bail!("login failed: {s}"),
         }
