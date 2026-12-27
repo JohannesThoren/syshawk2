@@ -96,6 +96,15 @@ URL and token found in `/opt/shawk/probe.toml`, and restart the service
 (`sudo systemctl restart shawk-probe`). Remove any sudo rights you gave the
 `shawk` user for the terminal.
 
+## Security settings
+
+- `DASHBOARD_ORIGIN` (required): the only browser origin the API accepts.
+- `HOST_BIND` (default `127.0.0.1`): where ports 8088 and 3030 are published.
+- `TRUSTED_PROXIES`: proxy IPs whose `X-Real-IP` header is trusted.
+- The session cookie is `Secure`, so logging in over plain HTTP on a LAN
+  address does not work. Use HTTPS.
+- Five failed logins per username or IP block further tries for 15 minutes.
+
 ## Running it without Docker
 
 ### 1. Postgres + TimescaleDB
@@ -113,6 +122,7 @@ export DATABASE_URL="postgres://shawk:shawk@localhost:5432/shawk"
 export ADMIN_TOKEN="pick-a-secret"      # gates probe registration
 export DASHBOARD_GROUP="syshawk"        # host group allowed to log in
 export BIND_ADDR="0.0.0.0:8080"
+export DASHBOARD_ORIGIN="http://localhost:3000"  # required
 cargo run -p shawk-server
 ```
 

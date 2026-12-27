@@ -1,7 +1,9 @@
 mod auth;
 mod db;
+mod login_limit;
 mod middleware;
 mod offline_sweep;
+mod origin;
 mod routes;
 mod session;
 mod state;
@@ -40,6 +42,17 @@ async fn main() -> anyhow::Result<()> {
     let required_group = std::env::var("DASHBOARD_GROUP").unwrap_or_else(|_| "syshawk".to_string());
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
 
+    let allowed_origin = origin::parse_origin(
+        &std::env::var("DASHBOARD_ORIGIN").unwrap_or_default(),
+    )?;
+    let trusted_proxies = std::env::var("TRUSTED_PROXIES")
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::parse)
+        .collect::<Result<Vec<std::net::IpAddr>, _>>()?;
+
     let pool = PgPoolOptions::new()
         .max_connections(10)
         .connect(&database_url)
@@ -48,7 +61,13 @@ async fn main() -> anyhow::Result<()> {
     sqlx::migrate!("./migrations").run(&pool).await?;
     info!("migrations applied");
 
-    let state = Arc::new(AppState::new(pool, admin_token, required_group.clone()));
+    let state = Arc::new(AppState::new(
+        pool,
+        admin_token,
+        required_group.clone(),
+        allowed_origin.clone(),
+        trusted_proxies,
+    ));
     info!(group = %required_group, "dashboard access restricted to this host group");
 
     tokio::spawn(offline_sweep::run(state.clone()));
@@ -75,7 +94,7 @@ async fn main() -> anyhow::Result<()> {
         .merge(protected)
         .layer(
             CorsLayer::new()
-                .allow_origin(AllowOrigin::mirror_request())
+                .allow_origin(AllowOrigin::exact(allowed_origin))
                 .allow_credentials(true)
                 .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
                 .allow_headers([axum::http::header::CONTENT_TYPE, axum::http::header::AUTHORIZATION]),
@@ -85,7 +104,11 @@ async fn main() -> anyhow::Result<()> {
 
     info!(addr = %bind_addr, "shawk-server listening");
     let listener = tokio::net::TcpListener::bind(&bind_addr).await?;
-    axum::serve(listener, app).await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .await?;
 
     Ok(())
 }

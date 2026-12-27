@@ -1,4 +1,6 @@
-use crate::session::SessionStore;
+use crate::{login_limit::LoginLimiter, session::SessionStore};
+use axum::http::HeaderValue;
+use std::net::IpAddr;
 use shawk_common::WsEvent;
 use sqlx::PgPool;
 use tokio::sync::broadcast;
@@ -12,10 +14,20 @@ pub struct AppState {
     pub sessions: std::sync::Arc<SessionStore>,
     /// Host group whose members may log into the dashboard.
     pub required_group: String,
+    /// The only browser origin allowed to talk to the dashboard API.
+    pub allowed_origin: HeaderValue,
+    pub login_limiter: std::sync::Arc<LoginLimiter>,
+    pub trusted_proxies: Vec<IpAddr>,
 }
 
 impl AppState {
-    pub fn new(pool: PgPool, admin_token: String, required_group: String) -> Self {
+    pub fn new(
+        pool: PgPool,
+        admin_token: String,
+        required_group: String,
+        allowed_origin: HeaderValue,
+        trusted_proxies: Vec<IpAddr>,
+    ) -> Self {
         let (tx, _rx) = broadcast::channel(1024);
         Self {
             pool,
@@ -23,6 +35,9 @@ impl AppState {
             admin_token,
             sessions: std::sync::Arc::new(SessionStore::new()),
             required_group,
+            allowed_origin,
+            login_limiter: Default::default(),
+            trusted_proxies,
         }
     }
 }

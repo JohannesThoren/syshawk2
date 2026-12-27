@@ -1,9 +1,10 @@
-use crate::state::AppState;
+use crate::{origin::origin_allowed, state::AppState};
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
         State,
     },
+    http::{HeaderMap, StatusCode},
     response::IntoResponse,
 };
 use std::sync::Arc;
@@ -11,8 +12,14 @@ use std::sync::Arc;
 pub async fn ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
 ) -> impl IntoResponse {
+    // CORS does not apply to websockets, so check the origin here.
+    if !origin_allowed(&headers, &state.allowed_origin) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     ws.on_upgrade(move |socket| handle_socket(socket, state))
+        .into_response()
 }
 
 async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
