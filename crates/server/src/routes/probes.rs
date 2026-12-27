@@ -16,7 +16,7 @@ fn require_admin(state: &AppState, headers: &HeaderMap) -> Result<(), StatusCode
         .get("x-admin-token")
         .and_then(|v| v.to_str().ok())
         .unwrap_or("");
-    if provided == state.admin_token && !state.admin_token.is_empty() {
+    if auth::admin_token_matches(provided, &state.admin_token) {
         Ok(())
     } else {
         Err(StatusCode::UNAUTHORIZED)
@@ -42,6 +42,9 @@ pub async fn register(
     Json(req): Json<RegisterProbeRequest>,
 ) -> Result<Json<RegisterProbeResponse>, StatusCode> {
     require_admin(&state, &headers)?;
+    if req.name.trim().is_empty() || req.name.len() > 64 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
 
     let (token, token_hash) = auth::generate_token();
     let row = db::create_probe(&state.pool, &req.name, &token_hash)
@@ -53,6 +56,21 @@ pub async fn register(
         name: row.name,
         token,
     }))
+}
+
+/// Removes a probe and its history; its token stops working immediately.
+pub async fn remove(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<Uuid>,
+) -> Result<StatusCode, StatusCode> {
+    require_admin(&state, &headers)?;
+    if db::delete_probe(&state.pool, id).await.map_err(internal_error)? {
+        tracing::info!(%id, "probe removed");
+        Ok(StatusCode::NO_CONTENT)
+    } else {
+        Err(StatusCode::NOT_FOUND)
+    }
 }
 
 pub async fn list(

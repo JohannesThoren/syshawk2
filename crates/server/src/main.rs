@@ -12,7 +12,7 @@ mod system_auth;
 use axum::{
     http::Method,
     middleware::from_fn_with_state,
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 use sqlx::postgres::PgPoolOptions;
@@ -35,9 +35,10 @@ async fn main() -> anyhow::Result<()> {
 
     let database_url = std::env::var("DATABASE_URL")
         .unwrap_or_else(|_| "postgres://shawk:shawk@localhost:5432/shawk".to_string());
-    let admin_token = std::env::var("ADMIN_TOKEN").unwrap_or_default();
-    if admin_token.is_empty() {
-        tracing::warn!("ADMIN_TOKEN is not set - probe registration endpoint is disabled");
+    let mut admin_token = std::env::var("ADMIN_TOKEN").unwrap_or_default();
+    if !auth::usable_admin_token(&admin_token) {
+        tracing::warn!("ADMIN_TOKEN is unset, a placeholder or shorter than 16 characters - probe registration and removal are disabled");
+        admin_token.clear();
     }
     let required_group = std::env::var("DASHBOARD_GROUP").unwrap_or_else(|_| "syshawk".to_string());
     let bind_addr = std::env::var("BIND_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".to_string());
@@ -77,6 +78,7 @@ async fn main() -> anyhow::Result<()> {
     let public = Router::new()
         .route("/api/ingest", post(routes::ingest::ingest))
         .route("/api/probes", post(routes::probes::register))
+        .route("/api/probes/:id", delete(routes::probes::remove))
         .route("/api/auth/login", post(routes::auth::login))
         .route("/api/auth/logout", post(routes::auth::logout))
         .route("/api/auth/me", get(routes::auth::me))

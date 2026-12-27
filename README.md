@@ -114,6 +114,15 @@ machine, `http://<host>:8088` needs `HOST_BIND` set).
   address does not work. Use HTTPS.
 - Five failed logins per username or IP block further tries for 15 minutes.
 
+## Removing a probe
+
+If a token leaks or a machine is retired (this also deletes its history):
+
+```bash
+curl -X DELETE https://your-shawk-server/api/probes/<id> \
+  -H "X-Admin-Token: $ADMIN_TOKEN"
+```
+
 ## Running it without Docker
 
 ### 1. Postgres + TimescaleDB
@@ -128,7 +137,7 @@ docker run -d --name shawk-db \
 
 ```bash
 export DATABASE_URL="postgres://shawk:shawk@localhost:5432/shawk"
-export ADMIN_TOKEN="pick-a-secret"      # gates probe registration
+export ADMIN_TOKEN="$(openssl rand -hex 32)"  # at least 16 characters
 export DASHBOARD_GROUP="syshawk"        # host group allowed to log in
 export BIND_ADDR="0.0.0.0:8080"
 export DASHBOARD_ORIGIN="http://localhost:3000"  # required
@@ -142,7 +151,7 @@ Note: needs shadow-read access for login to work - see above.
 
 ```bash
 curl -X POST https://your-shawk-server/api/probes \
-  -H "X-Admin-Token: pick-a-secret" \
+  -H "X-Admin-Token: $ADMIN_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"name": "tellus"}'
 ```

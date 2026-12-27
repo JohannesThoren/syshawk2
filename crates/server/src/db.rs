@@ -84,6 +84,14 @@ pub async fn create_probe(pool: &PgPool, name: &str, token_hash: &str) -> sqlx::
     .await
 }
 
+pub async fn delete_probe(pool: &PgPool, probe_id: Uuid) -> sqlx::Result<bool> {
+    let result = sqlx::query("DELETE FROM probes WHERE id = $1")
+        .bind(probe_id)
+        .execute(pool)
+        .await?;
+    Ok(result.rows_affected() > 0)
+}
+
 pub async fn list_probes(pool: &PgPool) -> sqlx::Result<Vec<ProbeRow>> {
     sqlx::query_as::<_, ProbeRow>("SELECT * FROM probes ORDER BY name")
         .fetch_all(pool)

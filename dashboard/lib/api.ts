@@ -49,6 +49,9 @@ export async function login(username: string, password: string): Promise<Me> {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ username, password }),
   });
+  if (res.status === 429) {
+    throw new Error("Too many failed attempts. Try again in 15 minutes.");
+  }
   if (!res.ok) {
     throw new Error("Incorrect username/password, or not authorized.");
   }
