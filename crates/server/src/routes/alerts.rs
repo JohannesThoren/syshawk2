@@ -15,7 +15,11 @@ pub fn route() -> MethodRouter<Arc<AppState>> {
 
 async fn read(State(state): State<Arc<AppState>>) -> Json<AlertConfig> {
     let settings = state.alert_settings.read().unwrap().clone();
-    Json(AlertConfig { settings, mail_enabled: state.mail_enabled })
+    Json(AlertConfig {
+        settings,
+        mail_configured: state.mail_configured,
+        webhook_configured: state.webhook_configured,
+    })
 }
 
 async fn write(

@@ -78,7 +78,8 @@ async fn main() -> anyhow::Result<()> {
         allowed_origin.clone(),
         trusted_proxies,
     );
-    state.mail_enabled = mailer.is_some();
+    state.mail_configured = mailer.is_some();
+    state.webhook_configured = webhook.is_some();
     *state.alert_settings.write().unwrap() = settings;
     let state = Arc::new(state);
     info!(group = %required_group, "dashboard access restricted to this host group");

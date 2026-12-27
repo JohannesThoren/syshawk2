@@ -28,7 +28,7 @@ const number = (v: number | undefined) => (v === undefined || Number.isNaN(v) ? 
 export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onClose: () => void }) {
   const [settings, setSettings] = useState<AlertSettingsData | null>(null);
   const [server, setServer] = useState<string>("");
-  const [mail, setMail] = useState(true);
+  const [configured, setConfigured] = useState({ mail: true, webhook: true });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [process, setProcess] = useState("");
@@ -37,7 +37,7 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
     fetchAlerts()
       .then((c) => {
         setSettings(c.settings);
-        setMail(c.mail_enabled);
+        setConfigured({ mail: c.mail_configured, webhook: c.webhook_configured });
       })
       .catch((e) => setError(e.message));
   }, []);
@@ -140,11 +140,21 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
         className="card flex max-h-full w-full max-w-lg flex-col gap-3 overflow-y-auto"
       >
         <h2 className="section-title">alarms</h2>
-        {!mail && (
-          <p className="font-mono text-xs text-muted">
-            Mail is off: set ALERT_MAILER_URL on the server to get alarms.
-          </p>
-        )}
+        {settings &&
+          (["mail", "webhook"] as const).map((channel) => (
+            <label key={channel} className="flex items-center gap-2 font-mono text-sm">
+              <input type="checkbox" checked={settings[channel].enabled}
+                onChange={(e) =>
+                  setSettings({ ...settings, [channel]: { ...settings[channel], enabled: e.target.checked } })
+                } />
+              {channel === "mail" ? "Send mail" : "Send webhook"}
+              {!configured[channel] && (
+                <span className="text-muted">
+                  (not set up: {channel === "mail" ? "ALERT_MAILER_URL" : "ALERT_WEBHOOK_URL"})
+                </span>
+              )}
+            </label>
+          ))}
         <select className="input font-mono" aria-label="server" value={server} onChange={(e) => setServer(e.target.value)}>
           <option value="">All servers (default)</option>
           {probes.map((p) => (

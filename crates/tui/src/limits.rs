@@ -43,6 +43,8 @@ enum Row {
     Recipients,
     SendOk,
     Remind,
+    MailOn,
+    WebhookOn,
 }
 
 /// What is being typed.
@@ -95,7 +97,7 @@ impl Editor {
         }
         rows.push(Row::Recipients);
         if self.server().is_none() {
-            rows.extend([Row::SendOk, Row::Remind]);
+            rows.extend([Row::SendOk, Row::Remind, Row::MailOn, Row::WebhookOn]);
         }
         rows
     }
@@ -124,6 +126,8 @@ impl Editor {
             KeyCode::Char('+') => self.time(1),
             KeyCode::Char(' ') => match self.selected() {
                 Row::SendOk => self.config.settings.mail.send_ok ^= true,
+                Row::MailOn => self.config.settings.mail.enabled ^= true,
+                Row::WebhookOn => self.config.settings.webhook.enabled ^= true,
                 _ => self.change(|r, _| r.enabled = !r.enabled),
             },
             KeyCode::Char('a') if self.server().is_some() => {
@@ -276,6 +280,15 @@ impl Editor {
                     let every = if mins == 0 { "never".to_string() } else { format!("every {mins} min") };
                     (format!("     remind {every}"), true)
                 }
+                Row::MailOn | Row::WebhookOn => {
+                    let (on, name, set_up) = if row == Row::MailOn {
+                        (settings.mail.enabled, "send mail", self.config.mail_configured)
+                    } else {
+                        (settings.webhook.enabled, "send webhook", self.config.webhook_configured)
+                    };
+                    let note = if set_up { "" } else { " (not set up)" };
+                    (format!(" [{}] {name}{note}", tick(on)), true)
+                }
             };
             let mut style = if own { Style::new() } else { dim };
             if i == self.row {
@@ -284,9 +297,6 @@ impl Editor {
             lines.push(Line::from(text).style(style));
         }
         lines.push(Line::default());
-        if !self.config.mail_enabled {
-            lines.push(Line::from(" mail is off on the server"));
-        }
         if let Some(e) = &self.error {
             lines.push(Line::from(format!(" {e}")));
         }
@@ -336,7 +346,7 @@ mod tests {
     const ID: Uuid = Uuid::from_u128(1);
 
     fn editor() -> Editor {
-        let config = AlertConfig { settings: AlertSettings::default(), mail_enabled: true };
+        let config = AlertConfig { settings: AlertSettings::default(), mail_configured: true, webhook_configured: false };
         Editor::new(config, vec![Server { id: ID, name: "tellus".into(), mounts: vec!["/mnt".into()] }])
     }
 
@@ -389,6 +399,19 @@ mod tests {
         assert!(s.is_own(ID, &Target::Process("nginx".into())));
         assert_eq!(s.recipients(Some(ID)), ["a@b.se", "c@d.se"]);
         assert!(s.is_valid());
+    }
+
+    #[test]
+    fn switches_mail_and_webhook_off() {
+        let mut e = editor();
+        for _ in 0..20 {
+            e.key(KeyCode::Down);
+        }
+        e.key(KeyCode::Char(' '));
+        e.key(KeyCode::Up);
+        e.key(KeyCode::Char(' '));
+        let s = &e.config.settings;
+        assert!(!s.mail.enabled && !s.webhook.enabled);
     }
 
     #[test]

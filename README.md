@@ -243,6 +243,9 @@ have its own rule, and a server can watch processes by name. Every alarm except
 offline and processes has a critical limit and an optional warning limit. Swap,
 load, download and upload are off until you switch them on.
 
+Mail and webhook can each be switched off in either dashboard without losing
+the settings; their addresses and keys are only set in `.env`.
+
 Recipients can be set for everyone or per server (empty means `ALERT_TO`), and
 you choose whether recoveries are mailed and how often an active alarm is
 repeated. Anyone who can sign in can change who is mailed. Changes apply at

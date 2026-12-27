@@ -135,6 +135,8 @@ pub struct Overrides {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MailSettings {
+    /// Off keeps the settings but sends nothing.
+    pub enabled: bool,
     /// Empty means the server's ALERT_TO.
     pub recipients: Vec<String>,
     /// Mail when something recovers or gets less severe.
@@ -145,7 +147,7 @@ pub struct MailSettings {
 
 impl Default for MailSettings {
     fn default() -> Self {
-        Self { recipients: Vec::new(), send_ok: true, remind_after_secs: 0 }
+        Self { enabled: true, recipients: Vec::new(), send_ok: true, remind_after_secs: 0 }
     }
 }
 
@@ -156,6 +158,20 @@ pub struct AlertSettings {
     pub servers: BTreeMap<Uuid, Overrides>,
     #[serde(default)]
     pub mail: MailSettings,
+    #[serde(default)]
+    pub webhook: WebhookSettings,
+}
+
+/// The address itself is only set on the server, in ALERT_WEBHOOK_URL.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WebhookSettings {
+    pub enabled: bool,
+}
+
+impl Default for WebhookSettings {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 impl AlertSettings {
@@ -341,7 +357,8 @@ pub fn is_process_name(p: &str) -> bool {
 pub struct AlertConfig {
     pub settings: AlertSettings,
     /// False when the server has no mailer configured.
-    pub mail_enabled: bool,
+    pub mail_configured: bool,
+    pub webhook_configured: bool,
 }
 
 #[cfg(test)]
@@ -406,7 +423,7 @@ mod tests {
         let old = r#"{"defaults":{"cpu":{"enabled":true,"limit":75.0,"after_secs":60}}}"#;
         let s: AlertSettings = serde_json::from_str(old).unwrap();
         assert_eq!((s.defaults.cpu.limit, s.defaults.swap.enabled), (75.0, false));
-        assert!(s.mail.send_ok);
+        assert!(s.mail.send_ok && s.mail.enabled && s.webhook.enabled);
     }
 
     #[test]

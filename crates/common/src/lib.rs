@@ -128,4 +128,4 @@ pub enum WsEvent {
 }
 
 pub mod alerts;
-pub use alerts::{AlertConfig, AlertSettings, Limits, MailSettings, Overrides, Rule, Target};
+pub use alerts::{AlertConfig, AlertSettings, Limits, MailSettings, Overrides, Rule, Target, WebhookSettings};

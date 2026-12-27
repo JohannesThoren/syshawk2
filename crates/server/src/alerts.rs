@@ -480,6 +480,30 @@ async fn flush_mail(mailer: &Mailer, http: &reqwest::Client, queue: &mut Vec<Eve
     *queue = failed;
 }
 
+/// Puts events on the channels that are set up and switched on. Switching one
+/// off also drops what it was still waiting to send.
+fn queue_up(
+    events: Vec<Event>,
+    settings: &AlertSettings,
+    mails: Option<&mut Vec<Event>>,
+    posts: Option<&mut Vec<Event>>,
+) {
+    if let Some(mails) = mails {
+        if settings.mail.enabled {
+            mails.extend(events.iter().filter(|e| e.mail).cloned());
+        } else {
+            mails.clear();
+        }
+    }
+    if let Some(posts) = posts {
+        if settings.webhook.enabled {
+            posts.extend(events);
+        } else {
+            posts.clear();
+        }
+    }
+}
+
 fn trim(queue: &mut Vec<Event>) {
     queue.drain(..queue.len().saturating_sub(MAX_QUEUED));
 }
@@ -501,12 +525,12 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
             Ok(obs) => {
                 let settings = state.alert_settings.read().unwrap().clone();
                 let events = engine.tick(Utc::now(), &settings, &obs);
-                if mailer.is_some() {
-                    mails.extend(events.iter().filter(|e| e.mail).cloned());
-                }
-                if webhook.is_some() {
-                    posts.extend(events);
-                }
+                queue_up(
+                    events,
+                    &settings,
+                    mailer.is_some().then_some(&mut mails),
+                    webhook.is_some().then_some(&mut posts),
+                );
             }
             Err(e) => tracing::error!(error = %e, "alarm check failed"),
         }
@@ -707,6 +731,20 @@ mod tests {
         e.tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
         let events = e.tick(at(10), &s, &[obs(10, 5.0, 1.0)]);
         assert_eq!((events[0].status, events[0].mail), ("ok", false));
+    }
+
+    #[test]
+    fn a_switched_off_channel_gets_nothing() {
+        let mut s = AlertSettings::default();
+        s.defaults.cpu.after_secs = 0;
+        let events = Engine::new(at(0)).tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
+        let (mut mails, mut posts) = (events.clone(), Vec::new());
+        s.mail.enabled = false;
+        queue_up(events.clone(), &s, Some(&mut mails), Some(&mut posts));
+        assert_eq!((mails.len(), posts.len()), (0, 1));
+        s.webhook.enabled = false;
+        queue_up(events, &s, Some(&mut mails), Some(&mut posts));
+        assert!(mails.is_empty() && posts.is_empty());
     }
 
     #[tokio::test]

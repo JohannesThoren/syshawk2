@@ -110,6 +110,7 @@ export interface AlertOverrides extends Partial<Record<AlertKind, AlertRule>> {
 }
 
 export interface AlertMail {
+  enabled: boolean;
   recipients?: string[];
   send_ok: boolean;
   remind_after_secs: number;
@@ -119,9 +120,14 @@ export interface AlertSettingsData {
   defaults: Record<AlertKind, AlertRule>;
   servers: Record<string, AlertOverrides>;
   mail: AlertMail;
+  webhook: { enabled: boolean };
 }
 
-export async function fetchAlerts(): Promise<{ settings: AlertSettingsData; mail_enabled: boolean }> {
+export async function fetchAlerts(): Promise<{
+  settings: AlertSettingsData;
+  mail_configured: boolean;
+  webhook_configured: boolean;
+}> {
   const res = await fetch(`${API_URL}/api/alerts`, { cache: "no-store", credentials: "include" });
   if (!res.ok) throw new Error(`Couldn't load the alarm settings (${res.status}).`);
   return res.json();
