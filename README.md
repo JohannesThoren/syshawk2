@@ -79,6 +79,14 @@ followed) or a `host:port`. Two failures in a row alarm. For HTTPS it also warns
 when the certificate has under 14 days left, critically at 3. Checks run from
 where `shawk-server` runs, so `localhost` means the server (or its container).
 
+## Watching the watcher
+
+A dead server sends no alarms. Set `HEARTBEAT_URL` to an address at a service
+that expects a regular ping (Healthchecks.io or Uptime Kuma's push monitor, for
+example). The server calls it once a minute while it can reach its database, and
+the other service warns you when the calls stop. Run that service on another
+machine.
+
 ## Running it with Docker Compose
 
 This is the easiest way to run the server + dashboard together, and is

@@ -1,6 +1,7 @@
 mod alerts;
 mod auth;
 mod checks;
+mod heartbeat;
 mod db;
 mod login_limit;
 mod middleware;
@@ -75,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
     let env = |k: &str| std::env::var(k).ok();
     let mailer = alerts::mailer(env)?;
     let webhook = alerts::webhook(env)?;
+    let heartbeat = heartbeat::url(env("HEARTBEAT_URL"))?;
     let settings = match db::load_alert_settings(&pool).await? {
         Some(saved) => saved,
         None => alerts::default_settings(env)?,
@@ -97,6 +99,9 @@ async fn main() -> anyhow::Result<()> {
     tokio::spawn(offline_sweep::run(state.clone()));
     tokio::spawn(rollup::run(state.clone()));
     tokio::spawn(checks::run(state.clone()));
+    if let Some(url) = heartbeat {
+        tokio::spawn(heartbeat::run(state.clone(), url));
+    }
     if mailer.is_none() {
         info!("ALERT_MAILER_URL is unset - mail alarms are off");
     }
