@@ -53,7 +53,7 @@ export function AddServer({ probes, onClose }: { probes: ProbeSummary[]; onClose
         <h2 className="label">add server</h2>
         {!created ? (
           <form onSubmit={create} className="flex flex-wrap gap-2">
-            <input className="min-w-0 flex-1" aria-label="server name" placeholder="name, e.g. minecraft"
+            <input className="input min-w-0 flex-1" aria-label="server name" placeholder="name, e.g. minecraft"
               value={name} onChange={(e) => setName(e.target.value)} maxLength={64} autoFocus />
             <button className="btn btn-primary" disabled={busy || !name.trim()}>Create</button>
           </form>

@@ -44,13 +44,13 @@ export function Checks({ onClose }: { onClose: () => void }) {
             e.preventDefault();
             run(addCheck({ name, kind, target }), () => { setName(""); setTarget(""); });
           }}>
-          <input className="min-w-0 flex-1" aria-label="check name" placeholder="name" maxLength={64}
+          <input className="input min-w-0 flex-1" aria-label="check name" placeholder="name" maxLength={64}
             value={name} onChange={(e) => setName(e.target.value)} />
-          <select aria-label="check type" value={kind} onChange={(e) => setKind(e.target.value as Check["kind"])}>
+          <select className="input" aria-label="check type" value={kind} onChange={(e) => setKind(e.target.value as Check["kind"])}>
             <option value="http">http(s)</option>
             <option value="tcp">port</option>
           </select>
-          <input className="w-full min-w-0" aria-label="address"
+          <input className="input w-full min-w-0" aria-label="address"
             placeholder={kind === "http" ? "https://example.com" : "host:port"}
             value={target} onChange={(e) => setTarget(e.target.value)} />
           <button className="btn btn-primary" disabled={!name.trim() || !target.trim()}>Add</button>

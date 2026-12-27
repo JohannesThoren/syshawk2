@@ -30,7 +30,7 @@ export function ServerActions({ probe }: { probe: ProbeSummary }) {
           <button type="button" className="btn" onClick={() => run(silenceProbe(probe.id, 0))}>Unsilence</button>
         </>
       ) : (
-        <select aria-label="silence alarms" value=""
+        <select className="input" aria-label="silence alarms" value=""
           onChange={(e) => run(silenceProbe(probe.id, Number(e.target.value)))}>
           <option value="" disabled>Silence alarms…</option>
           <option value="60">1 hour</option>
