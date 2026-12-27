@@ -1,6 +1,5 @@
 "use client";
 
-import { useId } from "react";
 import {
   Area, AreaChart, Bar, BarChart, Line, LineChart,
   ReferenceLine, ResponsiveContainer, YAxis,
@@ -24,13 +23,12 @@ export function MetricChart({
   max?: number;
   height: number;
   type: GraphType;
-  /** Network graph, as in btop: dotted columns, the second series downwards
+  /** Network graph, as in btop: filled columns, the second series downwards
    *  from a middle line. Overrides type. */
   mirror?: boolean;
   /** With mirror: use the same scale above and below. */
   sync?: boolean;
 }) {
-  const id = useId().replace(/:/g, "");
   const mirrored = !!mirror && series.length === 2;
 
   // A mirrored graph is normalised to -1..1 so each half can have its own scale.
@@ -70,18 +68,11 @@ export function MetricChart({
       ) : (
         <BarChart data={points} margin={margin} stackOffset={mirrored ? "sign" : "none"}
           barCategoryGap={mirrored ? 0 : 1} barGap={0}>
-          <defs>
-            {series.map((s, n) => (
-              <pattern key={n} id={`${id}-${n}`} width="4" height="4" patternUnits="userSpaceOnUse">
-                <circle cx="2" cy="2" r="1.4" style={{ fill: s.color }} />
-              </pattern>
-            ))}
-          </defs>
           {axis}
           {mirrored && <ReferenceLine y={0} stroke="var(--lg-line)" />}
           {series.map((s, n) => (
             <Bar key={n} dataKey={`v${n}`} stackId={mirrored ? "net" : undefined}
-              fill={mirrored ? `url(#${id}-${n})` : s.color} isAnimationActive={false} />
+              fill={s.color} isAnimationActive={false} />
           ))}
         </BarChart>
       )}
