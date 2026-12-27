@@ -11,14 +11,15 @@ use tracing::{error, info, warn};
 async fn main() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
-    let config_path = std::env::args().nth(1).unwrap_or_else(|| "probe".to_string());
+    let config_path = std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| "probe".to_string());
     let cfg = ProbeConfig::load(&config_path)?;
-    info!(server = %cfg.server_url, interval = cfg.interval_secs, "shawk-probe starting");
+    info!(webhook = %cfg.webhook_url, interval = cfg.interval_secs, "shawk-probe starting");
 
     run_metrics_loop(cfg).await
 }
@@ -29,7 +30,6 @@ async fn run_metrics_loop(cfg: ProbeConfig) -> anyhow::Result<()> {
         .build()?;
 
     let mut collector = Collector::new(cfg.top_processes);
-    let ingest_url = format!("{}/api/ingest", cfg.server_url.trim_end_matches('/'));
     let mut interval = tokio::time::interval(Duration::from_secs(cfg.interval_secs));
 
     loop {
@@ -38,8 +38,8 @@ async fn run_metrics_loop(cfg: ProbeConfig) -> anyhow::Result<()> {
         let body = IngestRequest { snapshot };
 
         match client
-            .post(&ingest_url)
-            .bearer_auth(&cfg.token)
+            .post(&cfg.webhook_url)
+            .bearer_auth(&cfg.webhook_key)
             .json(&body)
             .send()
             .await

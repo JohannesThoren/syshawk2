@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # Builds shawk-probe and installs it as a systemd service, in one step.
 #
-# First install:  sudo ./deploy/install-probe.sh <server_url> <token> [interval_secs]
-# Upgrade:        sudo ./deploy/install-probe.sh      (keeps the existing config)
+# First install:  sudo ./deploy/install-probe.sh <webhook_url> <key> [interval_secs]
+#            or:  sudo SHAWK_WEBHOOK_URL=... SHAWK_WEBHOOK_KEY=... ./deploy/install-probe.sh
+# Upgrade:        sudo ./deploy/install-probe.sh      (keeps the existing settings)
 #
-#   server_url     Base URL of shawk-server, e.g. https://syshawk.lgjt.xyz
-#   token          Token returned when you registered this probe
+#   webhook_url    Where the probe sends, e.g.
+#                  https://syshawk.lgjt.xyz/api/ingest
+#                  (a bare server address gets /api/ingest added)
+#   key            Token returned when you registered this probe
 #                  (POST /api/probes with X-Admin-Token)
 #   interval_secs  Optional, defaults to 5
 #
@@ -13,22 +16,32 @@
 
 set -euo pipefail
 
-USAGE="Usage: $0 [<server_url> <token> [interval_secs]]"
-SERVER_URL="${1:-}"
-TOKEN="${2:-}"
+USAGE="Usage: $0 [<webhook_url> <key> [interval_secs]]"
+URL="${1:-${SHAWK_WEBHOOK_URL:-}}"
+KEY="${2:-${SHAWK_WEBHOOK_KEY:-}}"
 INTERVAL="${3:-5}"
 INSTALL_DIR=/opt/shawk
 CONFIG="$INSTALL_DIR/probe.toml"
+ENV_FILE=/etc/shawk/probe.env
 
 if [ "$(id -u)" -ne 0 ]; then
   echo "Run this as root (sudo)." >&2
   exit 1
 fi
 
-# Both or neither; neither only makes sense when there is a config to keep.
-if { [ -n "$SERVER_URL" ] && [ -z "$TOKEN" ]; } || { [ -z "$SERVER_URL" ] && [ ! -f "$CONFIG" ]; }; then
+# Both or neither; neither only makes sense when there are settings to keep.
+if { [ -n "$URL" ] && [ -z "$KEY" ]; } || { [ -z "$URL" ] && [ -n "$KEY" ]; } ||
+   { [ -z "$URL" ] && [ ! -f "$ENV_FILE" ] && [ ! -f "$CONFIG" ]; }; then
   echo "$USAGE" >&2
   exit 1
+fi
+
+if [ -n "$URL" ]; then
+  URL="${URL%/}"
+  case "${URL#*://}" in
+    */*) ;;
+    *) URL="$URL/api/ingest" ;;
+  esac
 fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -69,25 +82,24 @@ mkdir -p "$INSTALL_DIR"
 # install replaces the file, so this also works while the probe is running.
 install -m 755 target/release/shawk-probe "$INSTALL_DIR/shawk-probe"
 
-if [ -n "$SERVER_URL" ]; then
-  case "$SERVER_URL" in
+if [ -n "$URL" ]; then
+  case "$URL" in
     https://*|http://localhost*|http://127.0.0.1*) ;;
-    *) echo "WARNING: $SERVER_URL is not HTTPS - the probe token is sent in clear text." >&2 ;;
+    *) echo "WARNING: $URL is not HTTPS - the key is sent in clear text." >&2 ;;
   esac
 
-  # The file holds the token: never let it exist world-readable.
+  # systemd reads this as root, so the probe's own user needs no access. The
+  # file holds the key: never let it exist world-readable.
+  install -d -m 755 /etc/shawk
   (
     umask 077
-    cat > "$CONFIG" <<CONF
-server_url = "$SERVER_URL"
-token = "$TOKEN"
-interval_secs = $INTERVAL
-top_processes = 15
-CONF
+    printf 'SHAWK_WEBHOOK_URL="%s"\nSHAWK_WEBHOOK_KEY="%s"\n' "$URL" "$KEY" > "$ENV_FILE"
   )
+  # Rewritten so an old token does not stay behind in it.
+  printf 'interval_secs = %s\ntop_processes = 15\n' "$INTERVAL" > "$CONFIG"
 else
-  echo "==> Keeping the existing $CONFIG"
-  SERVER_URL="the server in $CONFIG"
+  echo "==> Keeping the existing settings"
+  URL="the address it had before"
 fi
 
 chown -R shawk:shawk "$INSTALL_DIR"
@@ -101,6 +113,6 @@ systemctl enable shawk-probe
 systemctl restart shawk-probe
 
 echo
-echo "Done. shawk-probe is running and reporting to $SERVER_URL"
+echo "Done. shawk-probe is running and reporting to $URL"
 echo "  status: systemctl status shawk-probe"
 echo "  logs:   journalctl -u shawk-probe -f"

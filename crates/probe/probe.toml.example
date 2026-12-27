@@ -1,5 +1,5 @@
-# Copy to probe.toml (or pass a different path as argv[1]) next to the binary.
-server_url = "https://monitor.lgjt.xyz"
-token = "REPLACE_WITH_TOKEN_FROM_REGISTRATION"
+# Optional tuning. The address and key come from the environment:
+#   SHAWK_WEBHOOK_URL=https://monitor.lgjt.xyz/api/ingest
+#   SHAWK_WEBHOOK_KEY=<token from registration>
 interval_secs = 5
 top_processes = 15

@@ -164,14 +164,25 @@ On the machine you want monitored (copy or `git clone` this repo onto it
 first), run:
 
 ```bash
-sudo ./deploy/install-probe.sh https://your-shawk-server <token-from-step-3>
+sudo ./deploy/install-probe.sh https://your-shawk-server/api/ingest <token-from-step-3>
 ```
 
 This builds `shawk-probe` from source (installing Rust via rustup first
 if it's not already present), creates a dedicated `shawk` system user,
-installs the binary and config to `/opt/shawk`, and enables + starts it
+installs the binary to `/opt/shawk`, and enables + starts it
 as a systemd service, so it also starts at boot. To upgrade later, pull and
 run `sudo ./deploy/install-probe.sh` without arguments.
+
+The probe is configured with two environment variables, which the
+installer writes to `/etc/shawk/probe.env` (readable by root only):
+
+```
+SHAWK_WEBHOOK_URL="https://your-shawk-server/api/ingest"
+SHAWK_WEBHOOK_KEY="<token-from-step-3>"
+```
+
+After editing the file, run `systemctl restart shawk-probe`. Probes
+installed earlier keep using `server_url` and `token` from `probe.toml`.
 
 ```bash
 systemctl status shawk-probe    # check it's running
@@ -188,8 +199,7 @@ also just run it directly:
 cargo run -p shawk-probe -- crates/probe/probe
 ```
 
-(reads config from `crates/probe/probe.toml` - copy
-`crates/probe/probe.toml.example` first)
+(set `SHAWK_WEBHOOK_URL` and `SHAWK_WEBHOOK_KEY` first)
 
 ### 5. Dashboard
 
