@@ -98,9 +98,8 @@ async fn main() -> anyhow::Result<()> {
     if mailer.is_none() {
         info!("ALERT_MAILER_URL is unset - mail alarms are off");
     }
-    if mailer.is_some() || webhook.is_some() {
-        tokio::spawn(alerts::run(state.clone(), mailer, webhook));
-    }
+    // Runs without channels too: the history is recorded either way.
+    tokio::spawn(alerts::run(state.clone(), mailer, webhook));
 
     // Routes with their own auth (probe bearer tokens, or the admin
     // shared secret) - never gated by the dashboard session cookie.
@@ -116,6 +115,7 @@ async fn main() -> anyhow::Result<()> {
     // Routes a logged-in dashboard user can reach.
     let protected = Router::new()
         .route("/api/alerts", routes::alerts::route())
+        .route("/api/alerts/history", get(routes::alerts::history))
         .route("/api/probes", get(routes::probes::list))
         .route("/api/dashboard/probes", post(routes::probes::register_from_dashboard))
         .route("/api/probes/:id/history", get(routes::probes::history))

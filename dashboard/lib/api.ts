@@ -177,3 +177,17 @@ export async function fetchTrend(probeId: string, range: TrendRange): Promise<Tr
   if (!res.ok) throw new Error(`Couldn't load the history (${res.status}).`);
   return res.json();
 }
+
+export interface AlarmEvent {
+  time: string;
+  server: string;
+  alarm: string;
+  status: "critical" | "warning" | "ok";
+  message: string;
+}
+
+export async function fetchAlarmHistory(): Promise<AlarmEvent[]> {
+  const res = await fetch(`${API_URL}/api/alerts/history`, { cache: "no-store", credentials: "include" });
+  if (!res.ok) throw new Error(`Couldn't load the alarm history (${res.status}).`);
+  return res.json();
+}

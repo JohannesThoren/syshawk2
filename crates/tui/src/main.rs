@@ -17,6 +17,7 @@ use std::{
 mod app;
 mod client;
 mod limits;
+mod log;
 mod ui;
 
 #[cfg(test)]
@@ -88,6 +89,8 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
     let mut loaded = HashSet::new();
     let mut next_refresh = Instant::now();
     let mut editor: Option<Editor> = None;
+    // The history popup: entries and how far it is scrolled.
+    let mut history: Option<(Vec<shawk_common::AlarmEvent>, usize)> = None;
     // What `app.trend` holds, and when it was fetched.
     let mut fetched: Option<(Uuid, Range, Instant)> = None;
     loop {
@@ -130,6 +133,9 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
             if let Some(editor) = &editor {
                 editor.draw(f);
             }
+            if let Some((events, scroll)) = &history {
+                log::draw(f, events, *scroll);
+            }
         })?;
 
         if event::poll(Duration::from_millis(200))? {
@@ -152,6 +158,17 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                 }
                 continue;
             }
+            if let Some((events, scroll)) = &mut history {
+                match key.code {
+                    KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        *scroll = (*scroll + 1).min(events.len().saturating_sub(1))
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('l') => history = None,
+                    _ => {}
+                }
+                continue;
+            }
             match key.code {
                 KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
                 KeyCode::Char('g') => match client.alerts().await {
@@ -161,6 +178,10 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                     Err(e) => app.error = Some(e.to_string()),
                 },
                 KeyCode::Char('t') => app.next_range(),
+                KeyCode::Char('l') => match client.alarm_history().await {
+                    Ok(events) => history = Some((events, 0)),
+                    Err(e) => app.error = Some(e.to_string()),
+                },
                 KeyCode::Up | KeyCode::Char('k') => app.select(-1),
                 KeyCode::Down | KeyCode::Char('j') => app.select(1),
                 _ => {}

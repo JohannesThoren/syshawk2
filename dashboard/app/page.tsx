@@ -9,6 +9,7 @@ import { LoginScreen } from "@/components/LoginScreen";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { AddServer } from "@/components/AddServer";
 import { AlertSettings } from "@/components/AlertSettings";
+import { AlarmHistory } from "@/components/AlarmHistory";
 
 export default function Home() {
   const { me, loginError, loggingIn, login, logout } = useAuth();
@@ -40,6 +41,8 @@ function Dashboard({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [showAlerts, setShowAlerts] = useState(false);
   const closeAlerts = useCallback(() => setShowAlerts(false), []);
+  const [showHistory, setShowHistory] = useState(false);
+  const closeHistory = useCallback(() => setShowHistory(false), []);
   const [adding, setAdding] = useState(false);
   const closeAdding = useCallback(() => setAdding(false), []);
 
@@ -63,9 +66,12 @@ function Dashboard({
         <span className="ml-auto hidden text-muted sm:inline">{username}</span>
         <span className="ml-auto sm:ml-0"><ThemeToggle /></span>
         <button onClick={() => setShowAlerts(true)} className="btn">Alarms</button>
+        <button onClick={() => setShowHistory(true)} className="btn">Log</button>
         <button onClick={onLogout} className="btn">Sign out</button>
       </header>
       {showAlerts && <AlertSettings probes={probes} onClose={closeAlerts} />}
+
+      {showHistory && <AlarmHistory onClose={closeHistory} />}
 
       {adding && <AddServer probes={probes} onClose={closeAdding} />}
 

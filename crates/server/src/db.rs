@@ -285,3 +285,43 @@ pub async fn save_alert_settings(pool: &PgPool, settings: &AlertSettings) -> sql
     .await?;
     Ok(())
 }
+
+pub async fn record_alarm(pool: &PgPool, e: &crate::alerts::Event) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO alarm_events (time, probe_id, server, alarm, status, message)
+         VALUES ($1, $2, $3, $4, $5, $6)",
+    )
+    .bind(e.time)
+    .bind(e.server_id)
+    .bind(&e.server)
+    .bind(&e.alarm)
+    .bind(e.status)
+    .bind(&e.line)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// Newest first.
+pub async fn alarm_history(pool: &PgPool) -> sqlx::Result<Vec<shawk_common::AlarmEvent>> {
+    let rows: Vec<(DateTime<Utc>, String, String, String, String)> = sqlx::query_as(
+        "SELECT time, server, alarm, status, message FROM alarm_events
+         ORDER BY time DESC, id DESC LIMIT 200",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(time, server, alarm, status, message)| shawk_common::AlarmEvent {
+            time, server, alarm, status, message,
+        })
+        .collect())
+}
+
+pub async fn delete_alarms_before(pool: &PgPool, before: DateTime<Utc>) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM alarm_events WHERE time < $1")
+        .bind(before)
+        .execute(pool)
+        .await?;
+    Ok(())
+}

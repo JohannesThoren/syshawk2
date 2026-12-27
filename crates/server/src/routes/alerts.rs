@@ -37,3 +37,12 @@ async fn write(
     tracing::info!("alarm settings changed");
     Ok(StatusCode::NO_CONTENT)
 }
+
+pub async fn history(
+    axum::extract::State(state): axum::extract::State<std::sync::Arc<crate::state::AppState>>,
+) -> Result<axum::Json<Vec<shawk_common::AlarmEvent>>, axum::http::StatusCode> {
+    crate::db::alarm_history(&state.pool).await.map(axum::Json).map_err(|e| {
+        tracing::error!(error = %e, "database error");
+        axum::http::StatusCode::INTERNAL_SERVER_ERROR
+    })
+}

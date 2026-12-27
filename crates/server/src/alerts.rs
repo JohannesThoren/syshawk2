@@ -8,6 +8,9 @@ use shawk_common::{AlertSettings, Rule, Snapshot, Target, OFFLINE_THRESHOLD_SECS
 use std::{collections::HashMap, sync::Arc, time::Duration};
 use uuid::Uuid;
 
+/// How long the alarm history is kept.
+const HISTORY_DAYS: i64 = 90;
+
 /// Unsent lines kept while the mailer is unreachable.
 const MAX_QUEUED: usize = 200;
 
@@ -519,12 +522,26 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
     // One queue each, so a broken mailer does not hold back the webhook.
     let (mut mails, mut posts) = (Vec::new(), Vec::new());
     let mut interval = tokio::time::interval(Duration::from_secs(10));
+    let mut ticks: u64 = 0;
     loop {
         interval.tick().await;
+        // Once an hour.
+        if ticks % 360 == 0 {
+            let before = Utc::now() - chrono::Duration::days(HISTORY_DAYS);
+            if let Err(e) = db::delete_alarms_before(&state.pool, before).await {
+                tracing::error!(error = %e, "could not trim the alarm history");
+            }
+        }
+        ticks += 1;
         match observe(&state).await {
             Ok(obs) => {
                 let settings = state.alert_settings.read().unwrap().clone();
                 let events = engine.tick(Utc::now(), &settings, &obs);
+                for event in events.iter().filter(|e| !e.reminder) {
+                    if let Err(e) = db::record_alarm(&state.pool, event).await {
+                        tracing::error!(error = %e, "could not record an alarm");
+                    }
+                }
                 queue_up(
                     events,
                     &settings,

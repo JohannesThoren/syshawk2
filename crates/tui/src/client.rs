@@ -82,6 +82,10 @@ impl Client {
         self.get(&format!("/api/probes/{id}/trend?range={}", range.label())).await
     }
 
+    pub async fn alarm_history(&self) -> Result<Vec<shawk_common::AlarmEvent>> {
+        self.get("/api/alerts/history").await
+    }
+
     pub async fn alerts(&self) -> Result<AlertConfig> {
         self.get("/api/alerts").await
     }

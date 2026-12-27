@@ -131,3 +131,14 @@ pub mod trend;
 pub use trend::{Range, TrendPoint, TrendValues};
 pub mod alerts;
 pub use alerts::{AlertConfig, AlertSettings, Limits, MailSettings, Overrides, Rule, Target, WebhookSettings};
+
+/// One entry in the alarm history.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlarmEvent {
+    pub time: DateTime<Utc>,
+    pub server: String,
+    pub alarm: String,
+    /// "critical", "warning" or "ok".
+    pub status: String,
+    pub message: String,
+}
