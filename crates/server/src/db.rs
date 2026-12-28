@@ -386,3 +386,56 @@ pub async fn rename_probe(pool: &PgPool, probe_id: Uuid, name: &str) -> sqlx::Re
         .await?;
     Ok(result.rows_affected() > 0)
 }
+
+pub async fn save_open_alarm(pool: &PgPool, a: &crate::alerts::Active) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO open_alarms (server_id, alarm, server, status, message, since, ref, acked_by)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (server_id, alarm)
+         DO UPDATE SET server = $3, status = $4, message = $5, ref = $7, acked_by = $8",
+    )
+    .bind(a.server_id)
+    .bind(&a.alarm)
+    .bind(&a.server)
+    .bind(a.status)
+    .bind(&a.message)
+    .bind(a.since)
+    .bind(&a.reference)
+    .bind(&a.acked_by)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+pub async fn delete_open_alarm(pool: &PgPool, server_id: Uuid, alarm: &str) -> sqlx::Result<()> {
+    sqlx::query("DELETE FROM open_alarms WHERE server_id = $1 AND alarm = $2")
+        .bind(server_id)
+        .bind(alarm)
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
+pub async fn open_alarms(pool: &PgPool) -> sqlx::Result<Vec<crate::alerts::Active>> {
+    type Row = (Uuid, String, String, String, String, DateTime<Utc>, String, Option<String>);
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT server_id, alarm, server, status, message, since, ref, acked_by FROM open_alarms",
+    )
+    .fetch_all(pool)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(server_id, alarm, server, status, message, since, reference, acked_by)| {
+            crate::alerts::Active {
+                server_id,
+                alarm,
+                server,
+                status: if status == "critical" { "critical" } else { "warning" },
+                message,
+                since,
+                reference,
+                acked_by,
+            }
+        })
+        .collect())
+}

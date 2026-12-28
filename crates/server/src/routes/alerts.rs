@@ -84,6 +84,12 @@ pub async fn ack(
     let user = state.session_user(token.value()).await.ok_or(StatusCode::UNAUTHORIZED)?;
     let entry = state.alarms.write().unwrap().ack(req.server_id, &req.alarm, &user);
     let entry = entry.ok_or(StatusCode::NOT_FOUND)?;
+    let saved = state.alarms.read().unwrap().list();
+    if let Some(a) = saved.iter().find(|a| a.reference == entry.reference) {
+        if let Err(e) = db::save_open_alarm(&state.pool, a).await {
+            tracing::error!(error = %e, "could not save the acknowledgement");
+        }
+    }
     db::record_alarm(&state.pool, &entry).await.map_err(|e| {
         tracing::error!(error = %e, "database error");
         StatusCode::INTERNAL_SERVER_ERROR

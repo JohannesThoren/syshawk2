@@ -98,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
             .map_err(|_| anyhow::anyhow!("TIMEZONE is not a zone name like Europe/Stockholm"))?;
     }
     *state.alert_settings.write().unwrap() = settings;
+    state.alarms.write().unwrap().restore(db::open_alarms(&state.pool).await?);
     let state = Arc::new(state);
     if users::list(&state.pool).await?.is_empty() {
         tracing::warn!("no dashboard account yet - create one with: shawk-server adduser <name>");

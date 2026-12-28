@@ -89,6 +89,9 @@ pub struct Event {
     pub mail: bool,
     #[serde(rename = "message")]
     pub line: String,
+    /// The same from open to cleared, so a receiver can match the two.
+    #[serde(rename = "ref")]
+    pub reference: String,
     pub server_id: Uuid,
     pub server: String,
     /// Stable per server: "cpu", "disk:/", "process:nginx", "offline" and so on.
@@ -163,6 +166,14 @@ struct Condition {
 }
 
 impl Condition {
+    /// As if `level` had just been reported.
+    fn seed(&mut self, level: u8, now: DateTime<Utc>) {
+        self.level = level;
+        self.reported = Some(now);
+        self.critical.active = level == CRITICAL;
+        self.warning.active = true;
+    }
+
     /// The new level and whether it is a reminder, if there is something to say.
     fn settle(&mut self, level: u8, now: DateTime<Utc>, remind_after: i64) -> Option<bool> {
         let remind = level != OK
@@ -241,19 +252,27 @@ pub struct Active {
     pub status: &'static str,
     pub message: String,
     pub since: DateTime<Utc>,
+    #[serde(rename = "ref")]
+    pub reference: String,
     /// Set once someone has taken it: no more reminders.
     pub acked_by: Option<String>,
 }
 
-/// The open alarms. Kept in memory, so after a restart reminders resume.
+/// The open alarms, also saved in the database so a restart keeps them.
 #[derive(Default)]
 pub struct Alarms(HashMap<(Uuid, String), Active>);
 
 impl Alarms {
-    fn update(&mut self, events: &[Event], open: &HashSet<(Uuid, String)>) {
-        for e in events.iter().filter(|e| !e.reminder) {
+    /// Gives every event its alarm's ref. Returns the alarms that are gone.
+    fn update(&mut self, events: &mut [Event], open: &HashSet<(Uuid, String)>) -> Vec<(Uuid, String)> {
+        for e in events.iter_mut() {
             let key = (e.server_id, e.alarm.clone());
-            let since = self.0.get(&key).map_or(e.time, |a| a.since);
+            let known = self.0.get(&key);
+            e.reference = known.map_or_else(new_ref, |a| a.reference.clone());
+            if e.reminder {
+                continue;
+            }
+            let since = known.map_or(e.time, |a| a.since);
             // A new event means things changed, so it has to be taken again.
             self.0.insert(key, Active {
                 server_id: e.server_id,
@@ -262,10 +281,23 @@ impl Alarms {
                 status: e.status,
                 message: e.line.clone(),
                 since,
+                reference: e.reference.clone(),
                 acked_by: None,
             });
         }
-        self.0.retain(|key, _| open.contains(key));
+        let gone: Vec<_> = self.0.keys().filter(|key| !open.contains(*key)).cloned().collect();
+        for key in &gone {
+            self.0.remove(key);
+        }
+        gone
+    }
+
+    pub fn restore(&mut self, saved: Vec<Active>) {
+        self.0 = saved.into_iter().map(|a| ((a.server_id, a.alarm.clone()), a)).collect();
+    }
+
+    fn get(&self, server_id: Uuid, alarm: &str) -> Option<&Active> {
+        self.0.get(&(server_id, alarm.to_string()))
     }
 
     fn is_acked(&self, e: &Event) -> bool {
@@ -290,6 +322,7 @@ impl Alarms {
             to: Vec::new(),
             mail: false,
             line: format!("acknowledged by {user}: {}", a.message),
+            reference: a.reference.clone(),
             server_id,
             server: a.server.clone(),
             alarm: a.alarm.clone(),
@@ -302,6 +335,10 @@ impl Alarms {
     }
 }
 
+fn new_ref() -> String {
+    format!("SH-{}", &Uuid::new_v4().simple().to_string()[..8])
+}
+
 /// Turns observations into the lines worth mailing.
 pub struct Engine {
     /// Silence before this is our own downtime, not the probe's.
@@ -309,16 +346,27 @@ pub struct Engine {
     probes: HashMap<Uuid, ProbeState>,
     /// (down, certificate) per check.
     checks: HashMap<Uuid, (Condition, Condition)>,
+    /// Levels of alarms saved before a restart, until their condition is seen again.
+    restored: HashMap<(Uuid, String), u8>,
 }
 
 impl Engine {
     pub fn new(started: DateTime<Utc>) -> Self {
-        Self { started, probes: HashMap::new(), checks: HashMap::new() }
+        Self { started, probes: HashMap::new(), checks: HashMap::new(), restored: HashMap::new() }
+    }
+
+    /// Carries on from before a restart: nothing is raised twice, and what has
+    /// cleared meanwhile is still reported as cleared.
+    pub fn restore(&mut self, saved: &[Active]) {
+        for a in saved {
+            let level = if a.status == status(CRITICAL) { CRITICAL } else { WARNING };
+            self.restored.insert((a.server_id, a.alarm.clone()), level);
+        }
     }
 
     /// (server or check, alarm) for everything that is wrong right now.
     pub fn open_alarms(&self) -> HashSet<(Uuid, String)> {
-        let mut open = HashSet::new();
+        let mut open: HashSet<(Uuid, String)> = self.restored.keys().cloned().collect();
         for (id, probe) in &self.probes {
             if probe.offline.level != OK {
                 open.insert((*id, "offline".to_string()));
@@ -345,8 +393,17 @@ impl Engine {
         let mut events = Vec::new();
         let remind_after = settings.mail.remind_after_secs;
         self.checks.retain(|id, _| observations.iter().any(|o| o.id == *id));
+        self.restored.retain(|(id, alarm), _| {
+            !alarm.starts_with("check:") || observations.iter().any(|o| o.id == *id)
+        });
         for o in observations {
+            let restored = &mut self.restored;
             let (down, cert) = self.checks.entry(o.id).or_default();
+            for (c, alarm) in [(&mut *down, "check:down"), (&mut *cert, "check:cert")] {
+                if let Some(level) = restored.remove(&(o.id, alarm.to_string())) {
+                    c.seed(level, now);
+                }
+            }
             let mut settle = |c: &mut Condition, level: u8, alarm: &str, key: &str, detail: &str, days: &str| {
                 let before = c.level;
                 let Some(remind) = c.settle(level, now, remind_after) else { return };
@@ -360,6 +417,7 @@ impl Engine {
                     to: settings.recipients(None).to_vec(),
                     mail: level >= before || settings.mail.send_ok,
                     line: worded(settings, remind, key, &values),
+                    reference: String::new(),
                     server_id: o.id,
                     server: o.name.clone(),
                     alarm: alarm.into(),
@@ -402,6 +460,9 @@ impl Engine {
         let mut events = Vec::new();
         let remind_after = settings.mail.remind_after_secs;
         self.probes.retain(|id, _| observations.iter().any(|o| o.id == *id));
+        self.restored.retain(|(id, alarm), _| {
+            alarm.starts_with("check:") || observations.iter().any(|o| o.id == *id)
+        });
         for o in observations {
             // A probe that has never reported is not broken, just not installed.
             let Some(last_seen) = o.last_seen else { continue };
@@ -421,6 +482,7 @@ impl Engine {
                     to: to.to_vec(),
                     mail,
                     line,
+                    reference: String::new(),
                     server_id: o.id,
                     server: o.name.clone(),
                     alarm: alarm_key(target),
@@ -432,6 +494,9 @@ impl Engine {
                 })
             };
 
+            if let Some(level) = self.restored.remove(&(o.id, "offline".to_string())) {
+                state.offline.seed(level, now);
+            }
             let offline = settings.rule(Some(o.id), &Target::Offline);
             if !offline.enabled {
                 state.offline = Condition::default();
@@ -472,6 +537,14 @@ impl Engine {
                 }
             }
             // Forget watches that were removed.
+            self.restored.retain(|(id, alarm), _| {
+                let name = match alarm.strip_prefix("process:") {
+                    Some(name) => name,
+                    None if alarm.starts_with("service:") || alarm.starts_with("docker:") => alarm,
+                    None => return true,
+                };
+                *id != o.id || watched.is_some_and(|w| w.contains_key(name))
+            });
             state.conditions.retain(|label, _| {
                 watch_of(label).map_or(true, |n| watched.is_some_and(|w| w.contains_key(n)))
             });
@@ -481,11 +554,18 @@ impl Engine {
                 if !rule.enabled {
                     // Switched off: forget it, without claiming it recovered.
                     state.conditions.remove(label);
+                    self.restored.remove(&(o.id, alarm_key(target)));
                     continue;
                 }
                 let c = state.conditions.entry(label.clone()).or_default();
                 c.alarm = alarm_key(target);
                 let forecast = matches!(target, Target::MountFull(_));
+                if let Some(level) = self.restored.remove(&(o.id, c.alarm.clone())) {
+                    c.seed(level, now);
+                    // A disk forecast trips its one limit but is only a warning.
+                    c.critical.active = level == CRITICAL || forecast;
+                    c.warning.active = !forecast;
+                }
                 let process = matches!(target, Target::Process(_));
                 let limit = if process { 1.0 } else { rule.limit };
                 // Days left is the one reading where less is worse.
@@ -803,6 +883,7 @@ pub async fn test(
             to: Vec::new(),
             mail: false,
             line,
+            reference: "SH-test".into(),
             server_id: Uuid::nil(),
             server: "syshawk".into(),
             alarm: "test".into(),
@@ -881,6 +962,7 @@ fn trim(queue: &mut Vec<Event>) {
 pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<Webhook>) {
     let http = http_client();
     let mut engine = Engine::new(Utc::now());
+    engine.restore(&state.alarms.read().unwrap().list());
     // One queue each, so a broken mailer does not hold back the webhook.
     let (mut mails, mut posts) = (Vec::new(), Vec::new());
     let mut interval = tokio::time::interval(Duration::from_secs(10));
@@ -902,7 +984,8 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
                 if !in_maintenance(&state, None) {
                     events.extend(engine.tick_checks(Utc::now(), &settings, &checks));
                 }
-                state.alarms.write().unwrap().update(&events, &engine.open_alarms());
+                let gone = state.alarms.write().unwrap().update(&mut events, &engine.open_alarms());
+                save_open(&state, &events, gone).await;
                 events.retain(|e| !(e.reminder && state.alarms.read().unwrap().is_acked(e)));
                 for event in events.iter().filter(|e| !e.reminder) {
                     if let Err(e) = db::record_alarm(&state.pool, event).await {
@@ -929,6 +1012,22 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
                 Ok(()) => posts.clear(),
                 Err(e) => tracing::error!(error = %e, "could not post alarms, will retry"),
             }
+        }
+    }
+}
+
+async fn save_open(state: &AppState, events: &[Event], gone: Vec<(Uuid, String)>) {
+    for e in events.iter().filter(|e| !e.reminder) {
+        let active = state.alarms.read().unwrap().get(e.server_id, &e.alarm).cloned();
+        if let Some(active) = active {
+            if let Err(e) = db::save_open_alarm(&state.pool, &active).await {
+                tracing::error!(error = %e, "could not save an open alarm");
+            }
+        }
+    }
+    for (server_id, alarm) in gone {
+        if let Err(e) = db::delete_open_alarm(&state.pool, server_id, &alarm).await {
+            tracing::error!(error = %e, "could not remove a cleared alarm");
         }
     }
 }
@@ -1188,16 +1287,16 @@ mod tests {
         let id = Uuid::from_u128(9);
         let event = |status| Event {
             to: vec![], mail: true, line: "x".into(), server_id: id, server: "s".into(), alarm: "cpu".into(),
-            status, reminder: false, value: None, limit: None, time: at(0),
+            status, reminder: false, value: None, limit: None, time: at(0), reference: String::new(),
         };
         let open = HashSet::from([(id, "cpu".to_string())]);
         let mut alarms = Alarms::default();
-        alarms.update(&[event("warning")], &open);
+        alarms.update(&mut [event("warning")], &open);
         assert_eq!(alarms.ack(id, "cpu", "jo").unwrap().line, "acknowledged by jo: x");
         assert!(alarms.ack(id, "cpu", "jo").is_none() && alarms.is_acked(&event("warning")));
-        alarms.update(&[event("critical")], &open);
+        alarms.update(&mut [event("critical")], &open);
         assert!(!alarms.is_acked(&event("critical")));
-        alarms.update(&[], &HashSet::new());
+        alarms.update(&mut [], &HashSet::new());
         assert!(alarms.list().is_empty() && alarms.ack(id, "cpu", "jo").is_none());
     }
 
@@ -1333,5 +1432,45 @@ mod tests {
     fn subject_is_safe_and_summarises() {
         assert_eq!(subject(&AlertSettings::default(), &["ALARM a\r\nb: offline".into()]), "syshawk: ALARM ab: offline");
         assert_eq!(subject(&AlertSettings::default(), &["x".into(), "y".into()]), "syshawk: 2 events");
+    }
+
+    fn step(e: &mut Harness, alarms: &mut Alarms, now: i64, cpu: f64) -> Vec<Event> {
+        let mut events = e.0.tick(at(now), &e.1, &[obs(now, cpu, 10.0)]);
+        alarms.update(&mut events, &e.0.open_alarms());
+        events
+    }
+
+    #[test]
+    fn an_alarm_keeps_its_ref_until_it_clears() {
+        let (mut e, mut alarms) = (Harness::new(0), Alarms::default());
+        step(&mut e, &mut alarms, 0, 99.0);
+        let raised = step(&mut e, &mut alarms, 400, 99.0);
+        let reference = raised[0].reference.clone();
+        assert!(reference.starts_with("SH-"));
+        assert_eq!(alarms.list()[0].reference, reference);
+        step(&mut e, &mut alarms, 500, 10.0);
+        let cleared = step(&mut e, &mut alarms, 900, 10.0);
+        assert_eq!((cleared[0].status, &cleared[0].reference), ("ok", &reference));
+        assert!(alarms.list().is_empty());
+        // The next incident is a new one.
+        step(&mut e, &mut alarms, 1000, 99.0);
+        assert_ne!(step(&mut e, &mut alarms, 1400, 99.0)[0].reference, reference);
+    }
+
+    #[test]
+    fn an_open_alarm_survives_a_restart() {
+        let (mut e, mut alarms) = (Harness::new(0), Alarms::default());
+        step(&mut e, &mut alarms, 0, 99.0);
+        step(&mut e, &mut alarms, 400, 99.0);
+        let saved = alarms.list();
+
+        let (mut e, mut alarms) = (Harness::new(1000), Alarms::default());
+        e.0.restore(&saved);
+        alarms.restore(saved.clone());
+        assert!(step(&mut e, &mut alarms, 1000, 99.0).is_empty(), "not raised twice");
+        assert_eq!(alarms.list()[0].reference, saved[0].reference);
+        step(&mut e, &mut alarms, 1100, 10.0);
+        let cleared = step(&mut e, &mut alarms, 1500, 10.0);
+        assert_eq!((cleared[0].status, &cleared[0].reference), ("ok", &saved[0].reference));
     }
 }

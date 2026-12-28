@@ -92,7 +92,10 @@ over the last 24 hours, will be full that soon. It needs six hours of history.
 
 Open alarms are listed at the top of **Log** (`l` in the terminal dashboard,
 then `a`). Acknowledging stops the reminders until the alarm clears or changes.
-It is forgotten if the server restarts.
+Open alarms are saved, so this survives a restart.
+
+Every alarm has a `ref` (`SH-3f9a2c1b`) in the webhook, the same from open to
+cleared, so the receiver can match the two.
 
 ## Maintenance windows
 
