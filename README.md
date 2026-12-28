@@ -91,7 +91,7 @@ over the last 24 hours, will be full that soon. It needs six hours of history.
 ## Acknowledging
 
 Open alarms are listed at the top of **Log** (`l` in the terminal dashboard,
-then `a`). Acknowledging stops the reminders until the alarm clears or changes.
+then `a`). An acknowledgement shows who has taken the alarm and lasts until it changes.
 Open alarms are saved, so this survives a restart.
 
 Every alarm has a `ref` (`SH-3f9a2c1b`) in the webhook, the same from open to
@@ -108,7 +108,7 @@ sets to `Europe/Stockholm`. This is separate from the one-off silence button.
 ## Testing the channels
 
 **Send test** under **Alarms** (`s` in the terminal dashboard) sends a test
-message by mail and webhook and shows what each one answered. The webhook gets
+message to the webhook and shows what it answered. The message has
 `"status": "ok"` and `"alarm": "test"`.
 
 ## Backups
@@ -132,7 +132,7 @@ well. They hold password hashes and probe token hashes.
 
 All alarm messages can be reworded: in the web dashboard under **Alarms** → all
 servers → **message texts**, or in the terminal dashboard (`g`, scroll to the
-bottom, `e` edits, `r` restores). The texts apply to mail, the webhook's
+bottom, `e` edits, `r` restores). The texts apply to the webhook's
 `message` field and the alarm history. Entries already in the history keep the
 wording they were sent with. Placeholders such as `{server}` and `{value}` are
 filled in; an unknown one is left as written.
@@ -326,13 +326,11 @@ clear text. From another machine without HTTPS, use an SSH tunnel:
 
 Keys: up/down or j/k select a probe, g edits the alarms, q quits.
 
-## Mail alarms
+## Alarms
 
-The server mails through [lgjt mailer](https://github.com/JohannesThoren/lgjt-mailer)
-when a probe goes offline, or CPU, memory or a disk stays over its limit, and
-again when it recovers. Create an API key under `/nycklar` in the mailer, set
-`ALERT_MAILER_URL`, `ALERT_MAILER_KEY` and `ALERT_TO` in `.env` (see
-`.env.example` for the limits), then `docker compose up -d --build`.
+shawk raises an alarm when a probe goes offline, or CPU, memory or a disk stays
+over its limit, and clears it on recovery. They are listed in the dashboards and
+posted to a webhook. shawk sends no mail: whatever receives the webhook does.
 
 Alarms are edited with **Alarms** in the web dashboard or `g` in `shawk-tui`.
 CPU, memory, swap, load (per core), download and upload (MB/s), disks and offline each have
@@ -341,30 +339,24 @@ have its own rule, and a server can watch processes by name. Every alarm except
 offline and processes has a critical limit and an optional warning limit. Swap,
 load, download and upload are off until you switch them on.
 
-Mail and webhook can each be switched off in either dashboard without losing
-the settings; their addresses and keys are only set in `.env`.
-
-Recipients can be set for everyone or per server (empty means `ALERT_TO`), and
-you choose whether recoveries are mailed and how often an active alarm is
-repeated. Anyone who can sign in can change who is mailed. Changes apply at
-once. The `ALERT_*` values in `.env` are only used until the first save.
+The webhook can be switched off in either dashboard; its address and token are
+only set in `.env`. Changes apply at once. The `ALERT_*` limits in `.env` are
+only used until the first save.
 
 Process watches need a probe built from this version; older probes do not send
 the process list, so those watches stay silent.
 
-To try it, stop one probe: the mail should arrive after about two minutes.
-Active alarms are kept in memory, so after a server restart a problem that is
-still there is mailed again.
+To try it, stop one probe: the alarm should appear after about two minutes.
 
 ### Webhook
 
 Set `ALERT_WEBHOOK_URL` (and optionally `ALERT_WEBHOOK_TOKEN`) to send the same
-alarms to another system, with or without mail:
+alarms to another system:
 
 ```json
 {"source": "syshawk", "events": [{
   "server_id": "…", "server": "tellus", "alarm": "disk:/", "status": "critical",
-  "value": 93.2, "limit": 90.0, "reminder": false,
+  "value": 93.2, "limit": 90.0,
   "time": "2026-12-27T16:00:00Z", "message": "ALARM tellus: disk / 93% (limit 90%)"}]}
 ```
 

@@ -1,5 +1,4 @@
-//! Alarms, mailed through lgjt mailer (https://github.com/JohannesThoren/lgjt-mailer)
-//! and/or posted to a webhook.
+//! Alarms, posted to a webhook. Mail is the receiver's job.
 
 use crate::{db, state::AppState};
 use chrono::{DateTime, Datelike, Timelike, Utc};
@@ -11,7 +10,7 @@ use uuid::Uuid;
 /// How long the alarm history is kept.
 const HISTORY_DAYS: i64 = 90;
 
-/// Unsent lines kept while the mailer is unreachable.
+/// Unsent events kept while the webhook is unreachable.
 const MAX_QUEUED: usize = 200;
 
 /// What only the live ingest stream knows, kept in memory.
@@ -78,15 +77,9 @@ const DOWN_AFTER: u32 = 2;
 const CERT_WARN_DAYS: i64 = 14;
 const CERT_CRITICAL_DAYS: i64 = 3;
 
-/// One thing that happened: a line in a mail and an entry in the webhook.
+/// One thing that happened: a line in the history and an entry in the webhook.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Event {
-    #[serde(skip)]
-    pub to: Vec<String>,
-    /// False when recoveries are not mailed. The webhook always gets them,
-    /// or the receiver could never close its alarm.
-    #[serde(skip)]
-    pub mail: bool,
     #[serde(rename = "message")]
     pub line: String,
     /// The same from open to cleared, so a receiver can match the two.
@@ -98,7 +91,6 @@ pub struct Event {
     pub alarm: String,
     /// "critical", "warning" or "ok".
     pub status: &'static str,
-    pub reminder: bool,
     pub value: Option<f64>,
     pub limit: Option<f64>,
     pub time: DateTime<Utc>,
@@ -160,32 +152,23 @@ struct Condition {
     critical: Latch,
     /// The key events carry, to tell which alarms are still open.
     alarm: String,
-    /// The level last reported, and when.
+    /// The level last reported.
     level: u8,
-    reported: Option<DateTime<Utc>>,
 }
 
 impl Condition {
     /// As if `level` had just been reported.
-    fn seed(&mut self, level: u8, now: DateTime<Utc>) {
+    fn seed(&mut self, level: u8) {
         self.level = level;
-        self.reported = Some(now);
         self.critical.active = level == CRITICAL;
         self.warning.active = true;
     }
 
-    /// The new level and whether it is a reminder, if there is something to say.
-    fn settle(&mut self, level: u8, now: DateTime<Utc>, remind_after: i64) -> Option<bool> {
-        let remind = level != OK
-            && level == self.level
-            && remind_after > 0
-            && self.reported.is_some_and(|t| (now - t).num_seconds() >= remind_after);
-        if level == self.level && !remind {
-            return None;
-        }
+    /// Is there something to say?
+    fn settle(&mut self, level: u8) -> bool {
+        let changed = level != self.level;
         self.level = level;
-        self.reported = Some(now);
-        Some(remind)
+        changed
     }
 }
 
@@ -234,15 +217,6 @@ fn level_word(level: u8) -> &'static str {
     }
 }
 
-fn worded(settings: &AlertSettings, remind: bool, key: &str, values: &[(&str, &str)]) -> String {
-    let message = settings.render(key, values);
-    if remind {
-        settings.render("reminder", &[("message", &message)])
-    } else {
-        message
-    }
-}
-
 /// An alarm that has not recovered.
 #[derive(Debug, Clone, Serialize)]
 pub struct Active {
@@ -254,7 +228,7 @@ pub struct Active {
     pub since: DateTime<Utc>,
     #[serde(rename = "ref")]
     pub reference: String,
-    /// Set once someone has taken it: no more reminders.
+    /// Set once someone has taken it.
     pub acked_by: Option<String>,
 }
 
@@ -269,9 +243,6 @@ impl Alarms {
             let key = (e.server_id, e.alarm.clone());
             let known = self.0.get(&key);
             e.reference = known.map_or_else(new_ref, |a| a.reference.clone());
-            if e.reminder {
-                continue;
-            }
             let since = known.map_or(e.time, |a| a.since);
             // A new event means things changed, so it has to be taken again.
             self.0.insert(key, Active {
@@ -300,10 +271,6 @@ impl Alarms {
         self.0.get(&(server_id, alarm.to_string()))
     }
 
-    fn is_acked(&self, e: &Event) -> bool {
-        self.0.get(&(e.server_id, e.alarm.clone())).is_some_and(|a| a.acked_by.is_some())
-    }
-
     /// Oldest first.
     pub fn list(&self) -> Vec<Active> {
         let mut all: Vec<Active> = self.0.values().cloned().collect();
@@ -319,15 +286,12 @@ impl Alarms {
         }
         a.acked_by = Some(user.to_string());
         Some(Event {
-            to: Vec::new(),
-            mail: false,
             line: format!("acknowledged by {user}: {}", a.message),
             reference: a.reference.clone(),
             server_id,
             server: a.server.clone(),
             alarm: a.alarm.clone(),
             status: a.status,
-            reminder: false,
             value: None,
             limit: None,
             time: Utc::now(),
@@ -339,7 +303,7 @@ fn new_ref() -> String {
     format!("SH-{}", &Uuid::new_v4().simple().to_string()[..8])
 }
 
-/// Turns observations into the lines worth mailing.
+/// Turns observations into the events worth telling.
 pub struct Engine {
     /// Silence before this is our own downtime, not the probe's.
     started: DateTime<Utc>,
@@ -391,7 +355,6 @@ impl Engine {
         observations: &[CheckObservation],
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        let remind_after = settings.mail.remind_after_secs;
         self.checks.retain(|id, _| observations.iter().any(|o| o.id == *id));
         self.restored.retain(|(id, alarm), _| {
             !alarm.starts_with("check:") || observations.iter().any(|o| o.id == *id)
@@ -401,12 +364,13 @@ impl Engine {
             let (down, cert) = self.checks.entry(o.id).or_default();
             for (c, alarm) in [(&mut *down, "check:down"), (&mut *cert, "check:cert")] {
                 if let Some(level) = restored.remove(&(o.id, alarm.to_string())) {
-                    c.seed(level, now);
+                    c.seed(level);
                 }
             }
             let mut settle = |c: &mut Condition, level: u8, alarm: &str, key: &str, detail: &str, days: &str| {
-                let before = c.level;
-                let Some(remind) = c.settle(level, now, remind_after) else { return };
+                if !c.settle(level) {
+                    return;
+                }
                 let values = [
                     ("level", level_word(level)),
                     ("server", o.name.as_str()),
@@ -414,15 +378,12 @@ impl Engine {
                     ("days", days),
                 ];
                 events.push(Event {
-                    to: settings.recipients(None).to_vec(),
-                    mail: level >= before || settings.mail.send_ok,
-                    line: worded(settings, remind, key, &values),
+                    line: settings.render(key, &values),
                     reference: String::new(),
                     server_id: o.id,
                     server: o.name.clone(),
                     alarm: alarm.into(),
                     status: status(level),
-                    reminder: remind,
                     value: None,
                     limit: None,
                     time: now,
@@ -458,7 +419,6 @@ impl Engine {
         observations: &[Observation],
     ) -> Vec<Event> {
         let mut events = Vec::new();
-        let remind_after = settings.mail.remind_after_secs;
         self.probes.retain(|id, _| observations.iter().any(|o| o.id == *id));
         self.restored.retain(|(id, alarm), _| {
             alarm.starts_with("check:") || observations.iter().any(|o| o.id == *id)
@@ -476,18 +436,14 @@ impl Engine {
                 continue;
             }
             let fresh = (now - last_seen).num_seconds() <= OFFLINE_THRESHOLD_SECS;
-            let to = settings.recipients(Some(o.id));
-            let mut say = |target: &Target, level: u8, reminder, mail, numbers: (Option<f64>, Option<f64>), line: String| {
+            let mut say = |target: &Target, level: u8, numbers: (Option<f64>, Option<f64>), line: String| {
                 events.push(Event {
-                    to: to.to_vec(),
-                    mail,
                     line,
                     reference: String::new(),
                     server_id: o.id,
                     server: o.name.clone(),
                     alarm: alarm_key(target),
                     status: status(level),
-                    reminder,
                     value: numbers.0,
                     limit: numbers.1,
                     time: now,
@@ -495,7 +451,7 @@ impl Engine {
             };
 
             if let Some(level) = self.restored.remove(&(o.id, "offline".to_string())) {
-                state.offline.seed(level, now);
+                state.offline.seed(level);
             }
             let offline = settings.rule(Some(o.id), &Target::Offline);
             if !offline.enabled {
@@ -509,12 +465,11 @@ impl Engine {
                 } else {
                     state.offline.level
                 };
-                if let Some(remind) = state.offline.settle(level, now, remind_after) {
+                if state.offline.settle(level) {
                     let key = if level == CRITICAL { "offline" } else { "online" };
                     let values = [("level", level_word(level)), ("server", o.name.as_str())];
-                    let line = worded(settings, remind, key, &values);
-                    let mail = level == CRITICAL || settings.mail.send_ok;
-                    say(&Target::Offline, level, remind, mail, (None, None), line);
+                    let line = settings.render(key, &values);
+                    say(&Target::Offline, level, (None, None), line);
                 }
             }
 
@@ -561,7 +516,7 @@ impl Engine {
                 c.alarm = alarm_key(target);
                 let forecast = matches!(target, Target::MountFull(_));
                 if let Some(level) = self.restored.remove(&(o.id, c.alarm.clone())) {
-                    c.seed(level, now);
+                    c.seed(level);
                     // A disk forecast trips its one limit but is only a warning.
                     c.critical.active = level == CRITICAL || forecast;
                     c.warning.active = !forecast;
@@ -582,9 +537,9 @@ impl Engine {
                 } else {
                     OK
                 };
-                let before = c.level;
-                let Some(remind) = c.settle(level, now, remind_after) else { continue };
-                let mail = level >= before || settings.mail.send_ok;
+                if !c.settle(level) {
+                    continue;
+                }
                 let crossed = match level {
                     CRITICAL if !process => Some(rule.limit),
                     WARNING if forecast => Some(rule.limit),
@@ -620,8 +575,8 @@ impl Engine {
                     ("unit", unit.as_str()),
                 ];
                 let numbers = ((!process).then_some(*value), crossed);
-                let line = worded(settings, remind, key, &values);
-                say(target, level, remind, mail, numbers, line);
+                let line = settings.render(key, &values);
+                say(target, level, numbers, line);
             }
         }
         events
@@ -690,53 +645,6 @@ fn forecasts(then: &Snapshot, now: &Snapshot) -> Vec<(Target, String, f64)> {
         .collect()
 }
 
-fn subject(settings: &AlertSettings, lines: &[String]) -> String {
-    let summary = match lines {
-        [one] => settings.render("subject", &[("message", one)]),
-        _ => settings.render("subject_many", &[("count", &lines.len().to_string())]),
-    };
-    // Probe names and mount points are free text; the mailer rejects control characters.
-    summary.chars().filter(|c| !c.is_control()).collect()
-}
-
-#[derive(Clone)]
-pub struct Mailer {
-    url: String,
-    key: String,
-    to: Vec<String>,
-    from: Option<String>,
-}
-
-impl Mailer {
-    /// `to` empty means the configured ALERT_TO.
-    async fn send(
-        &self,
-        http: &reqwest::Client,
-        to: &[String],
-        subject: String,
-        lines: &[String],
-    ) -> anyhow::Result<()> {
-        let mut body = serde_json::json!({
-            "to": if to.is_empty() { &self.to[..] } else { to },
-            "subject": subject,
-            "text": format!("{}\n\n{} UTC\n", lines.join("\n"), Utc::now().format("%Y-%m-%d %H:%M")),
-        });
-        if let Some(from) = &self.from {
-            body["from"] = from.clone().into();
-        }
-        let res = http
-            .post(format!("{}/api/send", self.url.trim_end_matches('/')))
-            .bearer_auth(&self.key)
-            .json(&body)
-            .send()
-            .await?;
-        if !res.status().is_success() {
-            anyhow::bail!("{}: {}", res.status(), res.text().await.unwrap_or_default());
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone)]
 pub struct Webhook {
     url: reqwest::Url,
@@ -769,21 +677,6 @@ pub fn webhook(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<We
 
 fn setting(env: &impl Fn(&str) -> Option<String>, key: &str) -> Option<String> {
     env(key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-}
-
-/// Where to send. `None` means mail alarms are off.
-pub fn mailer(env: impl Fn(&str) -> Option<String>) -> anyhow::Result<Option<Mailer>> {
-    let Some(url) = setting(&env, "ALERT_MAILER_URL") else { return Ok(None) };
-    let key = setting(&env, "ALERT_MAILER_KEY")
-        .ok_or_else(|| anyhow::anyhow!("ALERT_MAILER_KEY is required"))?;
-    let to: Vec<String> = setting(&env, "ALERT_TO")
-        .unwrap_or_default()
-        .split(',')
-        .map(|a| a.trim().to_string())
-        .filter(|a| !a.is_empty())
-        .collect();
-    anyhow::ensure!(!to.is_empty(), "ALERT_TO is required");
-    Ok(Some(Mailer { url, key, to, from: setting(&env, "ALERT_FROM") }))
 }
 
 /// Settings from the environment, used until someone saves others in a dashboard.
@@ -862,33 +755,21 @@ pub struct Tested {
     pub error: Option<String>,
 }
 
-/// Sends a test message on every channel that is set up, even a switched off
-/// one. The webhook gets status "ok", so no receiver opens an alarm for it.
+/// Sends a test message to the webhook, even when switched off. The webhook gets status "ok", so no receiver opens an alarm for it.
 pub async fn test(
-    mailer: Option<&Mailer>,
     webhook: Option<&Webhook>,
-    settings: &AlertSettings,
 ) -> Vec<Tested> {
     let http = http_client();
     let line = "Test message from syshawk".to_string();
     let mut out = Vec::new();
-    if let Some(mailer) = mailer {
-        let to = settings.recipients(None);
-        let lines = [line.clone()];
-        let sent = mailer.send(&http, to, subject(settings, &lines), &lines).await;
-        out.push(Tested { channel: "mail", error: sent.err().map(|e| e.to_string()) });
-    }
     if let Some(webhook) = webhook {
         let event = Event {
-            to: Vec::new(),
-            mail: false,
             line,
             reference: "SH-test".into(),
             server_id: Uuid::nil(),
             server: "syshawk".into(),
             alarm: "test".into(),
             status: status(OK),
-            reminder: false,
             value: None,
             limit: None,
             time: Utc::now(),
@@ -908,50 +789,12 @@ fn http_client() -> reqwest::Client {
         .expect("static client settings")
 }
 
-/// Sends one mail per group of recipients and keeps whatever could not be sent.
-async fn flush_mail(
-    mailer: &Mailer,
-    http: &reqwest::Client,
-    settings: &AlertSettings,
-    queue: &mut Vec<Event>,
-) {
-    let mut failed = Vec::new();
-    while let Some(to) = queue.first().map(|e| e.to.clone()) {
-        let (group, rest): (Vec<_>, Vec<_>) = queue.drain(..).partition(|e| e.to == to);
-        *queue = rest;
-        let lines: Vec<String> = group.iter().map(|e| e.line.clone()).collect();
-        match mailer.send(http, &to, subject(settings, &lines), &lines).await {
-            Ok(()) => tracing::info!(events = lines.len(), "alarm mail queued"),
-            Err(e) => {
-                tracing::error!(error = %e, "could not send alarm mail, will retry");
-                failed.extend(group);
-            }
-        }
-    }
-    *queue = failed;
-}
-
-/// Puts events on the channels that are set up and switched on. Switching one
-/// off also drops what it was still waiting to send.
-fn queue_up(
-    events: Vec<Event>,
-    settings: &AlertSettings,
-    mails: Option<&mut Vec<Event>>,
-    posts: Option<&mut Vec<Event>>,
-) {
-    if let Some(mails) = mails {
-        if settings.mail.enabled {
-            mails.extend(events.iter().filter(|e| e.mail).cloned());
-        } else {
-            mails.clear();
-        }
-    }
-    if let Some(posts) = posts {
-        if settings.webhook.enabled {
-            posts.extend(events);
-        } else {
-            posts.clear();
-        }
+/// Queues events for the webhook. Switching it off also drops what was waiting.
+fn queue_up(events: Vec<Event>, settings: &AlertSettings, posts: &mut Vec<Event>) {
+    if settings.webhook.enabled {
+        posts.extend(events);
+    } else {
+        posts.clear();
     }
 }
 
@@ -959,12 +802,11 @@ fn trim<T>(queue: &mut Vec<T>) {
     queue.drain(..queue.len().saturating_sub(MAX_QUEUED));
 }
 
-pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<Webhook>) {
+pub async fn run(state: Arc<AppState>, webhook: Option<Webhook>) {
     let http = http_client();
     let mut engine = Engine::new(Utc::now());
     engine.restore(&state.alarms.read().unwrap().list());
-    // One queue each, so a broken mailer does not hold back the webhook.
-    let (mut mails, mut posts) = (Vec::new(), Vec::new());
+    let mut posts = Vec::new();
     let mut unsent: Vec<serde_json::Value> = match db::load_webhook_queue(&state.pool).await {
         Ok(saved) => saved,
         Err(e) => {
@@ -993,29 +835,20 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
                 }
                 let gone = state.alarms.write().unwrap().update(&mut events, &engine.open_alarms());
                 save_open(&state, &events, gone).await;
-                events.retain(|e| !(e.reminder && state.alarms.read().unwrap().is_acked(e)));
-                for event in events.iter().filter(|e| !e.reminder) {
+                for event in events.iter() {
                     if let Err(e) = db::record_alarm(&state.pool, event).await {
                         tracing::error!(error = %e, "could not record an alarm");
                     }
                 }
-                queue_up(
-                    events,
-                    &settings,
-                    mailer.is_some().then_some(&mut mails),
-                    webhook.is_some().then_some(&mut posts),
-                );
+                if webhook.is_some() {
+                    queue_up(events, &settings, &mut posts);
+                }
             }
             Err(e) => tracing::error!(error = %e, "alarm check failed"),
         }
-        trim(&mut mails);
         let mut changed = !posts.is_empty();
         unsent.extend(posts.drain(..).filter_map(|e: Event| serde_json::to_value(e).ok()));
         trim(&mut unsent);
-        if let Some(mailer) = &mailer {
-            let settings = state.alert_settings.read().unwrap().clone();
-            flush_mail(mailer, &http, &settings, &mut mails).await;
-        }
         if let Some(webhook) = &webhook {
             // Saved before sending: a restart in between sends twice rather than never.
             if changed {
@@ -1045,7 +878,7 @@ async fn save_queue(state: &AppState, events: &[serde_json::Value]) {
 }
 
 async fn save_open(state: &AppState, events: &[Event], gone: Vec<(Uuid, String)>) {
-    for e in events.iter().filter(|e| !e.reminder) {
+    for e in events.iter() {
         let active = state.alarms.read().unwrap().get(e.server_id, &e.alarm).cloned();
         if let Some(active) = active {
             if let Err(e) = db::save_open_alarm(&state.pool, &active).await {
@@ -1075,7 +908,7 @@ mod tests {
             Self(Engine::new(at(started)), AlertSettings::default())
         }
         fn tick(&mut self, now: DateTime<Utc>, o: &[Observation]) -> Vec<String> {
-            self.0.tick(now, &self.1, o).into_iter().filter(|e| e.mail).map(|e| e.line).collect()
+            self.0.tick(now, &self.1, o).into_iter().map(|e| e.line).collect()
         }
     }
 
@@ -1174,21 +1007,6 @@ mod tests {
     }
 
     #[test]
-    fn reminds_while_active_and_can_skip_ok_mails() {
-        let mut e = Harness::new(0);
-        e.1.defaults.cpu.after_secs = 0;
-        e.1.mail.remind_after_secs = 600;
-        e.1.mail.send_ok = false;
-        assert_eq!(e.tick(at(0), &[obs(0, 95.0, 1.0)]).len(), 1);
-        assert!(e.tick(at(599), &[obs(599, 95.0, 1.0)]).is_empty());
-        assert_eq!(
-            e.tick(at(600), &[obs(600, 95.0, 1.0)]),
-            ["REMINDER ALARM tellus: cpu 95% (limit 90%)"]
-        );
-        assert!(e.tick(at(610), &[obs(610, 1.0, 1.0)]).is_empty());
-    }
-
-    #[test]
     fn a_watched_process_that_stops_is_an_alarm() {
         let id = Uuid::from_u128(1);
         let mut e = Harness::new(0);
@@ -1267,17 +1085,11 @@ mod tests {
     }
 
     #[test]
-    fn own_texts_are_used_for_messages_and_subjects() {
+    fn own_texts_are_used_for_messages() {
         let mut e = Harness::new(0);
         e.1.defaults.cpu.after_secs = 0;
-        e.1.mail.remind_after_secs = 600;
         e.1.set_text("above", "{server} is hot: {value}{unit}");
-        e.1.set_text("reminder", "STILL: {message}");
-        e.1.set_text("subject", "[ops] {message}");
         assert_eq!(e.tick(at(0), &[obs(0, 95.0, 1.0)]), ["tellus is hot: 95%"]);
-        assert_eq!(e.tick(at(600), &[obs(600, 95.0, 1.0)]), ["STILL: tellus is hot: 95%"]);
-        assert_eq!(subject(&e.1, &["x".into()]), "[ops] x");
-        assert_eq!(subject(&e.1, &["x".into(), "y".into()]), "syshawk: 2 events");
     }
 
     #[test]
@@ -1311,31 +1123,21 @@ mod tests {
     }
 
     #[test]
-    fn an_acknowledged_alarm_is_not_repeated_until_it_changes() {
+    fn an_acknowledgement_lasts_until_the_alarm_changes() {
         let id = Uuid::from_u128(9);
         let event = |status| Event {
-            to: vec![], mail: true, line: "x".into(), server_id: id, server: "s".into(), alarm: "cpu".into(),
-            status, reminder: false, value: None, limit: None, time: at(0), reference: String::new(),
+            line: "x".into(), server_id: id, server: "s".into(), alarm: "cpu".into(),
+            status, value: None, limit: None, time: at(0), reference: String::new(),
         };
         let open = HashSet::from([(id, "cpu".to_string())]);
         let mut alarms = Alarms::default();
         alarms.update(&mut [event("warning")], &open);
         assert_eq!(alarms.ack(id, "cpu", "jo").unwrap().line, "acknowledged by jo: x");
-        assert!(alarms.ack(id, "cpu", "jo").is_none() && alarms.is_acked(&event("warning")));
+        assert!(alarms.ack(id, "cpu", "jo").is_none());
         alarms.update(&mut [event("critical")], &open);
-        assert!(!alarms.is_acked(&event("critical")));
+        assert!(alarms.list()[0].acked_by.is_none());
         alarms.update(&mut [], &HashSet::new());
         assert!(alarms.list().is_empty() && alarms.ack(id, "cpu", "jo").is_none());
-    }
-
-    #[test]
-    fn each_server_can_mail_someone_else() {
-        let mut e = Engine::new(at(0));
-        let mut s = AlertSettings::default();
-        s.defaults.cpu.after_secs = 0;
-        s.set_recipients(Some(Uuid::from_u128(1)), vec!["ops@example.com".into()]);
-        let events = e.tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
-        assert_eq!(events[0].to, ["ops@example.com"]);
     }
 
     #[test]
@@ -1365,28 +1167,16 @@ mod tests {
     }
 
     #[test]
-    fn recoveries_reach_the_webhook_even_when_not_mailed() {
-        let mut e = Engine::new(at(0));
-        let mut s = AlertSettings::default();
-        s.defaults.cpu.after_secs = 0;
-        s.mail.send_ok = false;
-        e.tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
-        let events = e.tick(at(10), &s, &[obs(10, 5.0, 1.0)]);
-        assert_eq!((events[0].status, events[0].mail), ("ok", false));
-    }
-
-    #[test]
-    fn a_switched_off_channel_gets_nothing() {
+    fn a_switched_off_webhook_gets_nothing() {
         let mut s = AlertSettings::default();
         s.defaults.cpu.after_secs = 0;
         let events = Engine::new(at(0)).tick(at(0), &s, &[obs(0, 99.0, 1.0)]);
-        let (mut mails, mut posts) = (events.clone(), Vec::new());
-        s.mail.enabled = false;
-        queue_up(events.clone(), &s, Some(&mut mails), Some(&mut posts));
-        assert_eq!((mails.len(), posts.len()), (0, 1));
+        let mut posts = Vec::new();
+        queue_up(events.clone(), &s, &mut posts);
+        assert_eq!(posts.len(), 1);
         s.webhook.enabled = false;
-        queue_up(events, &s, Some(&mut mails), Some(&mut posts));
-        assert!(mails.is_empty() && posts.is_empty());
+        queue_up(events, &s, &mut posts);
+        assert!(posts.is_empty());
     }
 
     #[tokio::test]
@@ -1420,46 +1210,7 @@ mod tests {
             (&event["server"], &event["alarm"], &event["status"], &event["limit"]),
             (&"tellus".into(), &"cpu".into(), &"critical".into(), &90.0.into())
         );
-        assert!(event.get("to").is_none(), "recipients stay here");
         assert!(webhook(|_| None).unwrap().is_none());
-    }
-
-    #[tokio::test]
-    async fn sends_what_the_mailer_expects() {
-        use axum::{http::HeaderMap, routing::post, Json, Router};
-        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
-        let app = Router::new().route(
-            "/api/send",
-            post(move |h: HeaderMap, Json(body): Json<serde_json::Value>| async move {
-                tx.send((h["authorization"].to_str().unwrap().to_string(), body)).await.unwrap();
-                axum::http::StatusCode::ACCEPTED
-            }),
-        );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/", listener.local_addr().unwrap());
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-        let env = |k: &str| match k {
-            "ALERT_MAILER_URL" => Some(url.clone()),
-            "ALERT_MAILER_KEY" => Some("key".into()),
-            "ALERT_TO" => Some("a@example.com, b@example.com".into()),
-            _ => None,
-        };
-        let mailer = mailer(env).unwrap().unwrap();
-        assert_eq!(default_settings(env).unwrap(), AlertSettings::default());
-        mailer.send(&reqwest::Client::new(), &[], "syshawk: ALARM t: offline".into(), &["ALARM t: offline".into()]).await.unwrap();
-
-        let (auth, body) = rx.recv().await.unwrap();
-        assert_eq!(auth, "Bearer key");
-        assert_eq!(body["to"], serde_json::json!(["a@example.com", "b@example.com"]));
-        assert_eq!(body["subject"], "syshawk: ALARM t: offline");
-        assert!(body.get("from").is_none(), "the mailer rejects unknown or empty senders");
-    }
-
-    #[test]
-    fn subject_is_safe_and_summarises() {
-        assert_eq!(subject(&AlertSettings::default(), &["ALARM a\r\nb: offline".into()]), "syshawk: ALARM ab: offline");
-        assert_eq!(subject(&AlertSettings::default(), &["x".into(), "y".into()]), "syshawk: 2 events");
     }
 
     fn step(e: &mut Harness, alarms: &mut Alarms, now: i64, cpu: f64) -> Vec<Event> {

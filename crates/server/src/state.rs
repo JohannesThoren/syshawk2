@@ -22,10 +22,9 @@ pub struct AppState {
     pub alert_settings: std::sync::Arc<std::sync::RwLock<AlertSettings>>,
     /// The latest outcome of each check.
     pub check_results: std::sync::Arc<std::sync::RwLock<std::collections::HashMap<uuid::Uuid, crate::checks::CheckResult>>>,
-    pub mail_configured: bool,
     pub webhook_configured: bool,
-    /// The configured channels, for the test button.
-    pub channels: (Option<crate::alerts::Mailer>, Option<crate::alerts::Webhook>),
+    /// For the test button.
+    pub webhook: Option<crate::alerts::Webhook>,
     pub timezone: chrono_tz::Tz,
     pub alarms: std::sync::Arc<std::sync::RwLock<crate::alerts::Alarms>>,
 }
@@ -49,9 +48,8 @@ impl AppState {
             live: Default::default(),
             alert_settings: Default::default(),
             check_results: Default::default(),
-            mail_configured: false,
             webhook_configured: false,
-            channels: (None, None),
+            webhook: None,
             timezone: chrono_tz::UTC,
             alarms: Default::default(),
         }

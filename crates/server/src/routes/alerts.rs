@@ -32,7 +32,6 @@ async fn read(State(state): State<Arc<AppState>>) -> Json<View> {
     Json(View {
         config: AlertConfig {
             settings,
-            mail_configured: state.mail_configured,
             webhook_configured: state.webhook_configured,
             timezone: state.timezone.name().to_string(),
         },
@@ -60,9 +59,7 @@ async fn write(
 }
 
 pub async fn test(State(state): State<Arc<AppState>>) -> Json<Vec<crate::alerts::Tested>> {
-    let settings = state.alert_settings.read().unwrap().clone();
-    let (mailer, webhook) = &state.channels;
-    Json(crate::alerts::test(mailer.as_ref(), webhook.as_ref(), &settings).await)
+    Json(crate::alerts::test(state.webhook.as_ref()).await)
 }
 
 pub async fn active(State(state): State<Arc<AppState>>) -> Json<Vec<crate::alerts::Active>> {

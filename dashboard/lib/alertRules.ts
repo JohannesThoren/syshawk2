@@ -66,12 +66,3 @@ export function inherit(s: AlertSettingsData, server: string, t: Target): AlertS
   }
   return withServer(s, server, o);
 }
-
-export function setRecipients(
-  s: AlertSettingsData,
-  server: string | null,
-  recipients: string[]
-): AlertSettingsData {
-  if (!server) return { ...s, mail: { ...s.mail, recipients } };
-  return withServer(s, server, { ...s.servers[server], recipients });
-}

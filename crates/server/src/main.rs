@@ -74,13 +74,14 @@ async fn main() -> anyhow::Result<()> {
     info!("migrations applied");
 
     let env = |k: &str| std::env::var(k).ok();
-    let mailer = alerts::mailer(env)?;
     let webhook = alerts::webhook(env)?;
     let heartbeat = heartbeat::url(env("HEARTBEAT_URL"))?;
-    let settings = match db::load_alert_settings(&pool).await? {
+    let mut settings = match db::load_alert_settings(&pool).await? {
         Some(saved) => saved,
         None => alerts::default_settings(env)?,
     };
+
+    settings.drop_unknown_texts();
 
     let mut state = AppState::new(
         pool,
@@ -88,9 +89,8 @@ async fn main() -> anyhow::Result<()> {
         allowed_origin.clone(),
         trusted_proxies,
     );
-    state.mail_configured = mailer.is_some();
     state.webhook_configured = webhook.is_some();
-    state.channels = (mailer.clone(), webhook.clone());
+    state.webhook = webhook.clone();
     if let Some(zone) = env("TIMEZONE").filter(|z| !z.trim().is_empty()) {
         state.timezone = zone
             .trim()
@@ -110,11 +110,8 @@ async fn main() -> anyhow::Result<()> {
     if let Some(url) = heartbeat {
         tokio::spawn(heartbeat::run(state.clone(), url));
     }
-    if mailer.is_none() {
-        info!("ALERT_MAILER_URL is unset - mail alarms are off");
-    }
     // Runs without channels too: the history is recorded either way.
-    tokio::spawn(alerts::run(state.clone(), mailer, webhook));
+    tokio::spawn(alerts::run(state.clone(), webhook));
 
     // Routes with their own auth (probe bearer tokens, or the admin
     // shared secret) - never gated by the dashboard session cookie.

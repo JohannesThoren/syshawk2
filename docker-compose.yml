@@ -30,10 +30,6 @@ services:
       TRUSTED_PROXIES: ${TRUSTED_PROXIES:-}
       RUST_LOG: info
       TIMEZONE: ${TIMEZONE:-Europe/Stockholm}
-      ALERT_MAILER_URL: ${ALERT_MAILER_URL:-}
-      ALERT_MAILER_KEY: ${ALERT_MAILER_KEY:-}
-      ALERT_TO: ${ALERT_TO:-}
-      ALERT_FROM: ${ALERT_FROM:-}
       HEARTBEAT_URL: ${HEARTBEAT_URL:-}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       ALERT_WEBHOOK_TOKEN: ${ALERT_WEBHOOK_TOKEN:-}
@@ -42,7 +38,7 @@ services:
       ALERT_DISK_PCT: ${ALERT_DISK_PCT:-}
       ALERT_AFTER_SECS: ${ALERT_AFTER_SECS:-}
       ALERT_OFFLINE_SECS: ${ALERT_OFFLINE_SECS:-}
-    # Lets the server reach a mailer published on this same host.
+    # Lets the server reach a webhook receiver published on this same host.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

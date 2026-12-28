@@ -118,20 +118,11 @@ export type AlertKind = "cpu" | "memory" | "disk" | "offline" | "swap" | "load" 
 export interface AlertOverrides extends Partial<Record<AlertKind, AlertRule>> {
   mounts?: Record<string, AlertRule>;
   processes?: Record<string, AlertRule>;
-  recipients?: string[];
-}
-
-export interface AlertMail {
-  enabled: boolean;
-  recipients?: string[];
-  send_ok: boolean;
-  remind_after_secs: number;
 }
 
 export interface AlertSettingsData {
   defaults: Record<AlertKind, AlertRule>;
   servers: Record<string, AlertOverrides>;
-  mail: AlertMail;
   webhook: { enabled: boolean };
   texts?: Record<string, string>;
   maintenance?: MaintenanceWindow[];
@@ -147,7 +138,7 @@ export interface MaintenanceWindow {
 }
 
 export interface Tested {
-  channel: "mail" | "webhook";
+  channel: "webhook";
   error: string | null;
 }
 
@@ -165,7 +156,6 @@ export interface MessageText {
 
 export async function fetchAlerts(): Promise<{
   settings: AlertSettingsData;
-  mail_configured: boolean;
   webhook_configured: boolean;
   message_texts: MessageText[];
   timezone: string;

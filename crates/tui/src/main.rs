@@ -171,7 +171,7 @@ async fn run(mut terminal: DefaultTerminal, client: &Client) -> anyhow::Result<(
                     Outcome::Cancel => editor = None,
                     Outcome::Test => {
                         open.error = Some(match client.test_alerts().await {
-                            Ok(sent) if sent.is_empty() => "no mail or webhook is set up".into(),
+                            Ok(sent) if sent.is_empty() => "no webhook is set up".into(),
                             Ok(sent) => sent
                                 .iter()
                                 .map(|t| format!("{}: {}", t.channel, t.error.as_deref().unwrap_or("sent")))

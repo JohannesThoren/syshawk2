@@ -42,10 +42,6 @@ pub enum Outcome {
 #[derive(Debug, Clone, PartialEq)]
 enum Row {
     Rule(Target, String),
-    Recipients,
-    SendOk,
-    Remind,
-    MailOn,
     WebhookOn,
     /// One message text, by index in `TEXTS`.
     Text(usize),
@@ -57,7 +53,6 @@ enum Row {
 #[derive(Debug, Clone, Copy)]
 enum Field {
     Process,
-    Recipients,
     Text(usize),
     Window,
 }
@@ -105,9 +100,8 @@ impl Editor {
             let watched = own.into_iter().flat_map(|o| o.processes.keys());
             rows.extend(watched.map(|p| rule(Target::Process(p.clone()), &if p.contains(':') { p.clone() } else { format!("proc {p}") })));
         }
-        rows.push(Row::Recipients);
         if self.server().is_none() {
-            rows.extend([Row::SendOk, Row::Remind, Row::MailOn, Row::WebhookOn]);
+            rows.push(Row::WebhookOn);
             rows.extend((0..TEXTS.len()).map(Row::Text));
         }
         let id = self.id();
@@ -139,8 +133,6 @@ impl Editor {
             KeyCode::Char('-') => self.time(-1),
             KeyCode::Char('+') => self.time(1),
             KeyCode::Char(' ') => match self.selected() {
-                Row::SendOk => self.config.settings.mail.send_ok ^= true,
-                Row::MailOn => self.config.settings.mail.enabled ^= true,
                 Row::WebhookOn => self.config.settings.webhook.enabled ^= true,
                 _ => self.change(|r, _| r.enabled = !r.enabled),
             },
@@ -165,14 +157,6 @@ impl Editor {
                 if let Row::Text(i) = self.selected() {
                     self.config.settings.set_text(TEXTS[i].0, "");
                 }
-            }
-            KeyCode::Char('e') => {
-                let id = self.id();
-                let own = match id {
-                    Some(id) => self.config.settings.servers.get(&id).map(|o| o.recipients.clone()),
-                    None => Some(self.config.settings.mail.recipients.clone()),
-                };
-                self.typing = Some((Field::Recipients, own.unwrap_or_default().join(", ")));
             }
             KeyCode::Char('r') => {
                 if let (Some(id), Row::Rule(target, _)) = (self.id(), self.selected()) {
@@ -202,11 +186,6 @@ impl Editor {
                 self.typing = None;
                 let id = self.id();
                 match field {
-                    Field::Recipients => {
-                        let list = text.split(',').map(str::trim).filter(|a| !a.is_empty());
-                        let list = list.map(str::to_string).collect();
-                        self.config.settings.set_recipients(id, list);
-                    }
                     Field::Process if is_process_name(&text) => {
                         let target = Target::Process(text);
                         let rule = self.config.settings.rule(id, &target);
@@ -229,19 +208,13 @@ impl Editor {
         }
     }
 
-    /// ← and → move the critical limit, or the reminder in quarters of an hour.
+    /// ← and → move the critical limit.
     fn step(&mut self, by: f64) {
-        match self.selected() {
-            Row::Remind => {
-                let mail = &mut self.config.settings.mail;
-                let next = mail.remind_after_secs + by as i64 * 900;
-                mail.remind_after_secs = next.clamp(0, 7 * 86_400);
-            }
-            Row::Rule(target, _) if target.has_limit() => {
+        if let Row::Rule(target, _) = self.selected() {
+            if target.has_limit() {
                 let max = target.max();
                 self.change(|r, _| r.limit = (r.limit + by).clamp(1.0, max));
             }
-            _ => {}
         }
     }
 
@@ -265,9 +238,6 @@ impl Editor {
     }
 
     fn time(&mut self, sign: i64) {
-        if self.selected() == Row::Remind {
-            return self.step(sign as f64);
-        }
         self.change(|r, min| r.after_secs = (r.after_secs + sign * 30).clamp(min, 86_400));
     }
 
@@ -316,19 +286,6 @@ impl Editor {
                     );
                     (text, own)
                 }
-                Row::Recipients => {
-                    let own = id.and_then(|id| settings.servers.get(&id));
-                    let own = own.is_some_and(|o| !o.recipients.is_empty());
-                    let list = settings.recipients(id).join(", ");
-                    let list = if list.is_empty() { "ALERT_TO".to_string() } else { list };
-                    (format!(" to: {list}"), id.is_none() || own)
-                }
-                Row::SendOk => (format!(" [{}] mail on recovery", tick(settings.mail.send_ok)), true),
-                Row::Remind => {
-                    let mins = settings.mail.remind_after_secs / 60;
-                    let every = if mins == 0 { "never".to_string() } else { format!("every {mins} min") };
-                    (format!("     remind {every}"), true)
-                }
                 Row::Text(i) => {
                     let (key, label, _) = TEXTS[*i];
                     let changed = settings.texts.contains_key(key);
@@ -340,14 +297,9 @@ impl Editor {
                     let zone = &self.config.timezone;
                     (format!(" quiet {} {zone}", window_text(w)), true)
                 }
-                Row::MailOn | Row::WebhookOn => {
-                    let (on, name, set_up) = if row == Row::MailOn {
-                        (settings.mail.enabled, "send mail", self.config.mail_configured)
-                    } else {
-                        (settings.webhook.enabled, "send webhook", self.config.webhook_configured)
-                    };
-                    let note = if set_up { "" } else { " (not set up)" };
-                    (format!(" [{}] {name}{note}", tick(on)), true)
+                Row::WebhookOn => {
+                    let note = if self.config.webhook_configured { "" } else { " (not set up)" };
+                    (format!(" [{}] send webhook{note}", tick(settings.webhook.enabled)), true)
                 }
             };
             let mut style = if own { Style::new() } else { dim };
@@ -364,7 +316,6 @@ impl Editor {
         let typed = self.typing.as_ref().map(|(field, text)| {
             let what = match field {
                 Field::Process => "watch name, service:x or docker:x",
-                Field::Recipients => "recipients",
                 Field::Window => "days, start, minutes",
                 Field::Text(i) => TEXTS[*i].1,
             };
@@ -465,7 +416,7 @@ mod tests {
     const ID: Uuid = Uuid::from_u128(1);
 
     fn editor() -> Editor {
-        let config = AlertConfig { settings: AlertSettings::default(), mail_configured: true, webhook_configured: false, timezone: "UTC".into() };
+        let config = AlertConfig { settings: AlertSettings::default(), webhook_configured: false, timezone: "UTC".into() };
         Editor::new(config, vec![Server { id: ID, name: "tellus".into(), mounts: vec!["/mnt".into()] }])
     }
 
@@ -502,12 +453,12 @@ mod tests {
     }
 
     #[test]
-    fn adds_a_warning_a_process_and_recipients() {
+    fn adds_a_warning_and_a_process() {
         let mut e = editor();
         e.key(KeyCode::Char(']'));
         assert_eq!(e.config.settings.defaults.cpu.warn, Some(80.0));
         e.key(KeyCode::Tab);
-        for (open, text) in [('a', "nginx"), ('e', "a@b.se, c@d.se")] {
+        for (open, text) in [('a', "nginx")] {
             e.key(KeyCode::Char(open));
             text.chars().for_each(|c| {
                 e.key(KeyCode::Char(c));
@@ -516,19 +467,15 @@ mod tests {
         }
         let s = &e.config.settings;
         assert!(s.is_own(ID, &Target::Process("nginx".into())));
-        assert_eq!(s.recipients(Some(ID)), ["a@b.se", "c@d.se"]);
         assert!(s.is_valid());
     }
 
     #[test]
-    fn switches_mail_and_webhook_off() {
+    fn switches_the_webhook_off() {
         let mut e = editor();
         e.row = e.rows().iter().position(|r| *r == Row::WebhookOn).unwrap();
         e.key(KeyCode::Char(' '));
-        e.key(KeyCode::Up);
-        e.key(KeyCode::Char(' '));
-        let s = &e.config.settings;
-        assert!(!s.mail.enabled && !s.webhook.enabled);
+        assert!(!e.config.settings.webhook.enabled);
     }
 
     #[test]

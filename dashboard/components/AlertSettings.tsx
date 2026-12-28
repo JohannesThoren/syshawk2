@@ -3,7 +3,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import { AlertKind, AlertRule, AlertSettingsData, fetchAlerts, saveAlerts, MessageText, testAlerts } from "@/lib/api";
 import { Maintenance } from "@/components/Maintenance";
-import { inherit, isOwn, ruleFor, setRecipients, setRule, Target } from "@/lib/alertRules";
+import { inherit, isOwn, ruleFor, setRule, Target } from "@/lib/alertRules";
 import { ProbeSummary } from "@/lib/types";
 
 const KINDS: { kind: AlertKind; label: string; unit: string; max: number }[] = [
@@ -31,7 +31,7 @@ const number = (v: number | undefined) => (v === undefined || Number.isNaN(v) ? 
 export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onClose: () => void }) {
   const [settings, setSettings] = useState<AlertSettingsData | null>(null);
   const [server, setServer] = useState<string>("");
-  const [configured, setConfigured] = useState({ mail: true, webhook: true });
+  const [configured, setConfigured] = useState({ webhook: true });
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [process, setProcess] = useState("");
@@ -48,7 +48,7 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
       const sent = await testAlerts();
       setTested(sent.length
         ? sent.map((t) => `${t.channel}: ${t.error ?? "sent"}`).join(" · ")
-        : "No mail or webhook is set up.");
+        : "No webhook is set up.");
     } catch (err) {
       setTested((err as Error).message);
     }
@@ -59,7 +59,7 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
     fetchAlerts()
       .then((c) => {
         setSettings(c.settings);
-        setConfigured({ mail: c.mail_configured, webhook: c.webhook_configured });
+        setConfigured({ webhook: c.webhook_configured });
         setTexts(c.message_texts);
         setTimezone(c.timezone);
       })
@@ -151,8 +151,6 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
     );
   }
 
-  const recipients = (id ? settings?.servers[id]?.recipients : settings?.mail.recipients) ?? [];
-
   return (
     <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
       <form
@@ -164,23 +162,16 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
         className="card flex max-h-full w-full max-w-lg flex-col gap-3 overflow-y-auto"
       >
         <h2 className="section-title">alarms</h2>
-        {settings &&
-          (["mail", "webhook"] as const).map((channel) => (
-            <label key={channel} className="flex items-center gap-2 font-mono text-sm">
-              <input type="checkbox" checked={settings[channel].enabled}
-                onChange={(e) =>
-                  setSettings({ ...settings, [channel]: { ...settings[channel], enabled: e.target.checked } })
-                } />
-              {channel === "mail" ? "Send mail" : "Send webhook"}
-              {!configured[channel] && (
-                <span className="text-muted">
-                  (not set up: {channel === "mail" ? "ALERT_MAILER_URL" : "ALERT_WEBHOOK_URL"})
-                </span>
-              )}
-            </label>
-          ))}
+        {settings && (
+          <label className="flex items-center gap-2 font-mono text-sm">
+            <input type="checkbox" checked={settings.webhook.enabled}
+              onChange={(e) => setSettings({ ...settings, webhook: { enabled: e.target.checked } })} />
+            Send webhook
+            {!configured.webhook && <span className="text-muted">(not set up: ALERT_WEBHOOK_URL)</span>}
+          </label>
+        )}
         <button type="button" className="btn self-start" disabled={testing} onClick={sendTest}
-          title="Uses the saved recipients and texts">
+          title="Posts a test message to the webhook">
           {testing ? "Sending…" : "Send test"}
         </button>
         {tested && <p role="status" className="break-all font-mono text-xs text-muted">{tested}</p>}
@@ -195,7 +186,7 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
         </select>
         <p className="font-mono text-xs text-muted">
           Each alarm has a warning limit (leave empty for none), a critical limit and how long
-          before mailing. Load is per core: 100% means every core is busy.
+          before it raises. Load is per core: 100% means every core is busy.
           {id ? " Grey rows follow the default; change one to give this server its own." : ""}
         </p>
         {rows.map(row)}
@@ -211,35 +202,6 @@ export function AlertSettings({ probes, onClose }: { probes: ProbeSummary[]; onC
               }} />
             <button type="button" className="btn" onClick={addProcess}>Watch</button>
           </div>
-        )}
-        {settings && (
-          <>
-            <h3 className="section-title">mail</h3>
-            <input key={server} className="input font-mono" aria-label="recipients"
-              placeholder={id ? "recipients (empty = default)" : "recipients (empty = ALERT_TO)"}
-              defaultValue={recipients.join(", ")}
-              onChange={(e) =>
-                setSettings(setRecipients(settings, id,
-                  e.target.value.split(",").map((a) => a.trim()).filter(Boolean)))
-              } />
-            {!id && (
-              <>
-                <label className="flex items-center gap-2 font-mono text-sm">
-                  <input type="checkbox" checked={settings.mail.send_ok}
-                    onChange={(e) => setSettings({ ...settings, mail: { ...settings.mail, send_ok: e.target.checked } })} />
-                  Mail when something recovers
-                </label>
-                <label className="flex items-center gap-2 font-mono text-sm">
-                  Remind every
-                  <input type="number" required min={0} max={10080} className="input !w-24 text-right"
-                    aria-label="reminder in minutes"
-                    value={number(settings.mail.remind_after_secs / 60)}
-                    onChange={(e) => setSettings({ ...settings, mail: { ...settings.mail, remind_after_secs: e.target.valueAsNumber * 60 } })} />
-                  min (0 = never)
-                </label>
-              </>
-            )}
-          </>
         )}
         {settings && (
           <Maintenance key={server} server={id} timezone={timezone} windows={settings.maintenance ?? []}
