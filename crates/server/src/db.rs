@@ -439,3 +439,19 @@ pub async fn open_alarms(pool: &PgPool) -> sqlx::Result<Vec<crate::alerts::Activ
         })
         .collect())
 }
+
+pub async fn load_webhook_queue(pool: &PgPool) -> sqlx::Result<Vec<serde_json::Value>> {
+    let saved: Option<sqlx::types::Json<Vec<serde_json::Value>>> =
+        sqlx::query_scalar("SELECT events FROM webhook_queue").fetch_optional(pool).await?;
+    Ok(saved.map(|j| j.0).unwrap_or_default())
+}
+
+pub async fn save_webhook_queue(pool: &PgPool, events: &[serde_json::Value]) -> sqlx::Result<()> {
+    sqlx::query(
+        "INSERT INTO webhook_queue (events) VALUES ($1) ON CONFLICT (id) DO UPDATE SET events = $1",
+    )
+    .bind(sqlx::types::Json(events))
+    .execute(pool)
+    .await?;
+    Ok(())
+}

@@ -744,7 +744,7 @@ pub struct Webhook {
 }
 
 impl Webhook {
-    async fn send(&self, http: &reqwest::Client, events: &[Event]) -> anyhow::Result<()> {
+    async fn send(&self, http: &reqwest::Client, events: &[impl Serialize]) -> anyhow::Result<()> {
         let body = serde_json::json!({ "source": "syshawk", "events": events });
         let mut req = http.post(self.url.clone()).json(&body);
         if let Some(token) = &self.token {
@@ -955,7 +955,7 @@ fn queue_up(
     }
 }
 
-fn trim(queue: &mut Vec<Event>) {
+fn trim<T>(queue: &mut Vec<T>) {
     queue.drain(..queue.len().saturating_sub(MAX_QUEUED));
 }
 
@@ -965,6 +965,13 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
     engine.restore(&state.alarms.read().unwrap().list());
     // One queue each, so a broken mailer does not hold back the webhook.
     let (mut mails, mut posts) = (Vec::new(), Vec::new());
+    let mut unsent: Vec<serde_json::Value> = match db::load_webhook_queue(&state.pool).await {
+        Ok(saved) => saved,
+        Err(e) => {
+            tracing::error!(error = %e, "could not read the unsent webhook events");
+            Vec::new()
+        }
+    };
     let mut interval = tokio::time::interval(Duration::from_secs(10));
     let mut ticks: u64 = 0;
     loop {
@@ -1002,17 +1009,38 @@ pub async fn run(state: Arc<AppState>, mailer: Option<Mailer>, webhook: Option<W
             Err(e) => tracing::error!(error = %e, "alarm check failed"),
         }
         trim(&mut mails);
-        trim(&mut posts);
+        let mut changed = !posts.is_empty();
+        unsent.extend(posts.drain(..).filter_map(|e: Event| serde_json::to_value(e).ok()));
+        trim(&mut unsent);
         if let Some(mailer) = &mailer {
             let settings = state.alert_settings.read().unwrap().clone();
             flush_mail(mailer, &http, &settings, &mut mails).await;
         }
-        if let (Some(webhook), false) = (&webhook, posts.is_empty()) {
-            match webhook.send(&http, &posts).await {
-                Ok(()) => posts.clear(),
-                Err(e) => tracing::error!(error = %e, "could not post alarms, will retry"),
+        if let Some(webhook) = &webhook {
+            // Saved before sending: a restart in between sends twice rather than never.
+            if changed {
+                save_queue(&state, &unsent).await;
+                changed = false;
+            }
+            if !unsent.is_empty() {
+                match webhook.send(&http, &unsent).await {
+                    Ok(()) => {
+                        unsent.clear();
+                        changed = true;
+                    }
+                    Err(e) => tracing::error!(error = %e, "could not post alarms, will retry"),
+                }
+            }
+            if changed {
+                save_queue(&state, &unsent).await;
             }
         }
+    }
+}
+
+async fn save_queue(state: &AppState, events: &[serde_json::Value]) {
+    if let Err(e) = db::save_webhook_queue(&state.pool, events).await {
+        tracing::error!(error = %e, "could not save the unsent webhook events");
     }
 }
 
