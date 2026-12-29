@@ -1,3 +1,5 @@
+/* Copyright (c) 2026 Johannes Thorén. All rights reserved.
+Licensed under the LGJT License v1.1. See LICENSE in the project root. */
 /* lgjt-ui: variabler, grund och komponenter. Ren CSS, inget byggsteg. */
 @layer base, components, utilities;
 
@@ -21,11 +23,23 @@
   --lg-warn:    light-dark(#945500, #ffc524);
   --lg-danger:  light-dark(#cf0f23, #ff5a5f);
 }
+/* data-accent="neutral": helt gråskalig. Bara statusfärgerna (ok, info, warn, danger) är kvar. */
+[data-accent="neutral"] {
+  --lg-bg:      light-dark(#fbfbfb, #090909);
+  --lg-surface: light-dark(#ffffff, #121212);
+  --lg-line:    light-dark(#dedede, #292929);
+  --lg-control: light-dark(#7d7d7d, #6b6b6b);
+  --lg-fg:      light-dark(#141414, #ededed);
+  --lg-muted:   light-dark(#616161, #9e9e9e);
+  --lg-accent:  light-dark(#1f1f1f, #ededed);
+  --lg-on-fill: light-dark(#ffffff, #0c0c0c);
+}
 [data-theme="light"] { color-scheme: light; }
 [data-theme="dark"]  { color-scheme: dark; }
 
 @layer base {
   *, *::before, *::after { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--lg-bg); color: var(--lg-fg); font-family: var(--lg-font-sans); line-height: 1.5; -webkit-font-smoothing: antialiased; }
   h1, h2, h3, h4, p { margin: 0; }
   h1, h2, h3, h4 { font-family: var(--lg-font-mono); font-weight: 700; line-height: 1.3; }
@@ -79,4 +93,30 @@
   .section-title { display: flex; align-items: center; gap: 8px; font-size: .875rem; }
   .section-title::before { content: "#"; color: var(--lg-muted); font-weight: 400; }
   .section-title::after { content: ""; flex: 1; border-top: 1px dashed var(--lg-line); }
+
+  .section-head { display: flex; align-items: center; gap: 12px; }
+  .section-head .section-title { flex: 1; }
+
+  .btn-sm { height: 28px; padding: 0 10px; font-size: .75rem; }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--lg-muted); }
+  .btn-ghost:hover { border-color: var(--lg-line); color: var(--lg-fg); }
+  .btn-ghost.btn-danger { color: var(--lg-danger); }
+  .btn-ghost.btn-danger:hover { border-color: var(--lg-danger); }
+
+  .input-lg { height: 52px; padding: 0 16px; font-size: 1rem; }
+
+  .kbd { display: inline-block; min-width: 20px; padding: 0 6px; border: 1px solid var(--lg-line); border-bottom-width: 2px;
+    border-radius: var(--lg-radius-sm); font-family: var(--lg-font-mono); font-size: .75rem; text-align: center; color: var(--lg-muted); }
+
+  .card-link { display: block; color: var(--lg-fg); text-decoration: none; }
+  .card-link:hover { border-color: var(--lg-accent); }
+
+  .brand { font-family: var(--lg-font-mono); font-weight: 700; color: var(--lg-fg); }
+  .nav a.brand { color: var(--lg-fg); }
+  .brand span { color: var(--lg-accent); }
+
+  .dialog { width: min(420px, 100% - 32px); padding: 20px; border: 1px solid var(--lg-line); border-radius: var(--lg-radius-lg);
+    background: var(--lg-surface); color: var(--lg-fg); }
+  .dialog::backdrop { background: rgb(0 0 0 / .65); }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 }
